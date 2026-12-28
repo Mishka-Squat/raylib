@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="Windows-1252" ?>
 <raylibAPI>
-    <Defines count="56">
+    <Defines count="57">
         <Define name="RAYLIB_H" type="GUARD" value="" desc="" />
         <Define name="RAYLIB_VERSION_MAJOR" type="INT" value="6" desc="" />
-        <Define name="RAYLIB_VERSION_MINOR" type="INT" value="1" desc="" />
+        <Define name="RAYLIB_VERSION_MINOR" type="INT" value="5" desc="" />
         <Define name="RAYLIB_VERSION_PATCH" type="INT" value="0" desc="" />
-        <Define name="RAYLIB_VERSION" type="STRING" value="6.1-dev" desc="" />
+        <Define name="RAYLIB_VERSION" type="STRING" value="6.5-dev" desc="" />
         <Define name="__declspec(x)" type="MACRO" value="__attribute__((x))" desc="" />
         <Define name="RLAPI" type="UNKNOWN" value="__declspec(dllexport)" desc="Building the library as a Win32 shared library (.dll)" />
         <Define name="PI" type="FLOAT" value="3.14159265358979323846" desc="" />
@@ -155,7 +155,7 @@
             <Field type="int" name="projection" desc="Camera projection: CAMERA_PERSPECTIVE or CAMERA_ORTHOGRAPHIC" />
         </Struct>
         <Struct name="Camera2D" fieldCount="4" desc="Camera2D, defines position/orientation in 2d space">
-            <Field type="Vector2" name="offset" desc="Camera offset (screen space offset from window origin)" />
+            <Field type="Vector2" name="offset" desc="Camera offset (screen space offset from window origin, unscaled by DPI, real pixel size)" />
             <Field type="Vector2" name="target" desc="Camera target (world space target point that is mapped to screen space offset)" />
             <Field type="float" name="rotation" desc="Camera rotation in degrees (pivots around target)" />
             <Field type="float" name="zoom" desc="Camera zoom (scaling around target), must not be set to 0, set to 1.0f for no scale" />
@@ -304,7 +304,7 @@
         <Alias type="TextureCubemap" name="Texture" desc="TextureCubemap, same as Texture" />
         <Alias type="RenderTexture2D" name="RenderTexture" desc="RenderTexture2D, same as RenderTexture" />
         <Alias type="Camera" name="Camera3D" desc="Camera type fallback, defaults to Camera3D" />
-        <Alias type="*ModelAnimPose" name="Transform" desc="Anim pose, an array of Transform[]" />
+        <Alias type="ModelAnimPose" name="Transform *" desc="Anim pose, an array of Transform[]" />
     </Aliases>
     <Enums count="21">
         <Enum name="ConfigFlags" valueCount="16" desc="System/Window config flags">
@@ -603,12 +603,13 @@
             <Value name="TEXTURE_WRAP_MIRROR_REPEAT" integer="2" desc="Mirrors and repeats the texture in tiled mode" />
             <Value name="TEXTURE_WRAP_MIRROR_CLAMP" integer="3" desc="Mirrors and clamps to border the texture in tiled mode" />
         </Enum>
-        <Enum name="CubemapLayout" valueCount="5" desc="Cubemap layouts">
+        <Enum name="CubemapLayout" valueCount="6" desc="Cubemap layouts">
             <Value name="CUBEMAP_LAYOUT_AUTO_DETECT" integer="0" desc="Automatically detect layout type" />
             <Value name="CUBEMAP_LAYOUT_LINE_VERTICAL" integer="1" desc="Layout is defined by a vertical line with faces" />
             <Value name="CUBEMAP_LAYOUT_LINE_HORIZONTAL" integer="2" desc="Layout is defined by a horizontal line with faces" />
             <Value name="CUBEMAP_LAYOUT_CROSS_THREE_BY_FOUR" integer="3" desc="Layout is defined by a 3x4 cross with cubemap faces" />
             <Value name="CUBEMAP_LAYOUT_CROSS_FOUR_BY_THREE" integer="4" desc="Layout is defined by a 4x3 cross with cubemap faces" />
+            <Value name="CUBEMAP_LAYOUT_PANORAMA" integer="5" desc="Layout is defined by a 2:1 equirectangular panorama image" />
         </Enum>
         <Enum name="FontType" valueCount="3" desc="Font type, defines generation method">
             <Value name="FONT_DEFAULT" integer="0" desc="Default font generation, anti-aliased" />
@@ -683,7 +684,7 @@
             <Param type="unsigned int" name="frames" desc="" />
         </Callback>
     </Callbacks>
-    <Functions count="613">
+    <Functions count="647">
         <Function name="InitWindow" retType="void" paramCount="3" desc="Initialize window and OpenGL context">
             <Param type="int" name="width" desc="" />
             <Param type="int" name="height" desc="" />
@@ -806,6 +807,9 @@
         </Function>
         <Function name="GetClipboardText" retType="const char *" paramCount="0" desc="Get clipboard text content">
         </Function>
+        <Function name="SetClipboardImage" retType="bool" paramCount="1" desc="Set clipboard image content">
+            <Param type="Image" name="image" desc="" />
+        </Function>
         <Function name="GetClipboardImage" retType="Image" paramCount="0" desc="Get clipboard image content">
         </Function>
         <Function name="EnableEventWaiting" retType="void" paramCount="0" desc="Enable waiting for events on EndDrawing(), no automatic event polling">
@@ -917,8 +921,8 @@
             <Param type="int" name="locIndex" desc="" />
             <Param type="Texture2D" name="texture" desc="" />
         </Function>
-        <Function name="UnloadShader" retType="void" paramCount="1" desc="Unload shader from GPU memory (VRAM)">
-            <Param type="Shader *" name="shader" desc="" />
+        <Function name="UnloadShader" retType="Shader" paramCount="1" desc="Unload shader from GPU memory (VRAM)">
+            <Param type="Shader" name="shader" desc="" />
         </Function>
         <Function name="GetScreenToWorldRay" retType="Ray" paramCount="2" desc="Get a ray trace from screen position (i.e mouse)">
             <Param type="Vector2" name="position" desc="" />
@@ -990,7 +994,7 @@
         <Function name="TakeScreenshot" retType="void" paramCount="1" desc="Takes a screenshot of current screen (filename extension defines format)">
             <Param type="const char *" name="fileName" desc="" />
         </Function>
-        <Function name="SetConfigFlags" retType="void" paramCount="1" desc="Set up init configuration flags (view FLAGS)">
+        <Function name="SetConfigFlags" retType="void" paramCount="1" desc="Set init configuration flags (view FLAGS)">
             <Param type="unsigned int" name="flags" desc="" />
         </Function>
         <Function name="OpenURL" retType="void" paramCount="1" desc="Open URL with default system browser (if available)">
@@ -1092,6 +1096,9 @@
             <Param type="const char *" name="fileName" desc="" />
             <Param type="const char *" name="ext" desc="" />
         </Function>
+        <Function name="IsFileHidden" retType="bool" paramCount="1" desc="Check if file path (file or directory) is hidden by OS">
+            <Param type="const char *" name="filePath" desc="" />
+        </Function>
         <Function name="GetFileLength" retType="int" paramCount="1" desc="Get file length in bytes (NOTE: GetFileSize() conflicts with windows.h)">
             <Param type="const char *" name="fileName" desc="" />
         </Function>
@@ -1138,19 +1145,19 @@
         <Function name="LoadDirectoryFiles" retType="FilePathList" paramCount="1" desc="Load directory filepaths, files and directories, no subdirs scan">
             <Param type="const char *" name="dirPath" desc="" />
         </Function>
-        <Function name="LoadDirectoryFilesEx" retType="FilePathList" paramCount="3" desc="Load directory filepaths with extension filtering and subdir scan; some filters available: '*.*','FILES*','DIRS*'">
+        <Function name="LoadDirectoryFilesEx" retType="FilePathList" paramCount="3" desc="Load directory filepaths with extension filtering and subdir scan; some filters available: `*.*`,`FILES*`,`DIRS*`">
             <Param type="const char *" name="basePath" desc="" />
             <Param type="const char *" name="filter" desc="" />
             <Param type="bool" name="scanSubdirs" desc="" />
         </Function>
-        <Function name="UnloadDirectoryFiles" retType="void" paramCount="1" desc="Unload filepaths">
+        <Function name="UnloadDirectoryFiles" retType="FilePathList" paramCount="1" desc="Unload filepaths">
             <Param type="FilePathList" name="files" desc="" />
         </Function>
-        <Function name="IsFileDropped" retType="bool" paramCount="0" desc="Check if file has been dropped into window">
+        <Function name="IsFileDropped" retType="bool" paramCount="0" desc="Check if a file has been dropped into window">
         </Function>
         <Function name="LoadDroppedFiles" retType="FilePathList" paramCount="0" desc="Load dropped filepaths">
         </Function>
-        <Function name="UnloadDroppedFiles" retType="void" paramCount="1" desc="Unload dropped filepaths">
+        <Function name="UnloadDroppedFiles" retType="FilePathList" paramCount="1" desc="Unload dropped filepaths">
             <Param type="FilePathList" name="files" desc="" />
         </Function>
         <Function name="GetDirectoryFileCount" retType="unsigned int" paramCount="1" desc="Get the file count in a directory">
@@ -1199,39 +1206,52 @@
         <Function name="LoadAutomationEventList" retType="AutomationEventList" paramCount="1" desc="Load automation events list from file, NULL for empty list, capacity = MAX_AUTOMATION_EVENTS">
             <Param type="const char *" name="fileName" desc="" />
         </Function>
-        <Function name="UnloadAutomationEventList" retType="void" paramCount="1" desc="Unload automation events list from file">
-            <Param type="AutomationEventList *" name="list" desc="" />
+        <Function name="UnloadAutomationEventList" retType="AutomationEventList" paramCount="1" desc="Unload automation events list from file">
+            <Param type="AutomationEventList" name="list" desc="" />
         </Function>
         <Function name="ExportAutomationEventList" retType="bool" paramCount="2" desc="Export automation events list as text file">
             <Param type="AutomationEventList" name="list" desc="" />
             <Param type="const char *" name="fileName" desc="" />
         </Function>
-        <Function name="SetAutomationEventList" retType="void" paramCount="1" desc="Set automation event list to record to">
-            <Param type="AutomationEventList *" name="list" desc="" />
+        <Function name="CurrentAutomationEventList" retType="AutomationEventList" paramCount="0" desc="Set automation event list to record to">
         </Function>
-        <Function name="SetAutomationEventBaseFrame" retType="void" paramCount="1" desc="Set automation event internal base frame to start recording">
-            <Param type="int" name="frame" desc="" />
+        <Function name="SetAutomationEventList" retType="void" paramCount="1" desc="Set automation event list to record to">
+            <Param type="AutomationEventList" name="list" desc="" />
+        </Function>
+        <Function name="ResetAutomationEventBaseFrame" retType="void" paramCount="0" desc="Reset automation event internal base frame to current core frame">
+        </Function>
+        <Function name="SetAutomationEventBaseFrame" retType="void" paramCount="1" desc="Set automation event internal base frame">
+            <Param type="unsigned int" name="frame" desc="" />
+        </Function>
+        <Function name="GetAutomationEventFrame" retType="unsigned int" paramCount="0" desc="Get current automation event frame">
         </Function>
         <Function name="StartAutomationEventRecording" retType="void" paramCount="0" desc="Start recording automation events (AutomationEventList must be set)">
         </Function>
         <Function name="StopAutomationEventRecording" retType="void" paramCount="0" desc="Stop recording automation events">
         </Function>
+        <Function name="PlayAutomationEventList" retType="void" paramCount="1" desc="Play automation event list">
+            <Param type="AutomationEventList" name="list" desc="" />
+        </Function>
+        <Function name="StopAutomationEventList" retType="void" paramCount="0" desc="Stop playing automation event list">
+        </Function>
         <Function name="PlayAutomationEvent" retType="void" paramCount="1" desc="Play a recorded automation event">
             <Param type="AutomationEvent" name="event" desc="" />
         </Function>
-        <Function name="IsKeyPressed" retType="bool" paramCount="1" desc="Check if key has been pressed once">
+        <Function name="GetKeyDownCount" retType="int" paramCount="0" desc="Get key count of currently pressed keys">
+        </Function>
+        <Function name="IsKeyPressed" retType="bool" paramCount="1" desc="Check if a key has been pressed once">
             <Param type="int" name="key" desc="" />
         </Function>
-        <Function name="IsKeyPressedRepeat" retType="bool" paramCount="1" desc="Check if key has been pressed again">
+        <Function name="IsKeyPressedRepeat" retType="bool" paramCount="1" desc="Check if a key has been pressed again">
             <Param type="int" name="key" desc="" />
         </Function>
-        <Function name="IsKeyDown" retType="bool" paramCount="1" desc="Check if key is being pressed">
+        <Function name="IsKeyDown" retType="bool" paramCount="1" desc="Check if a key is being pressed">
             <Param type="int" name="key" desc="" />
         </Function>
-        <Function name="IsKeyReleased" retType="bool" paramCount="1" desc="Check if key has been released once">
+        <Function name="IsKeyReleased" retType="bool" paramCount="1" desc="Check if a key has been released once">
             <Param type="int" name="key" desc="" />
         </Function>
-        <Function name="IsKeyUp" retType="bool" paramCount="1" desc="Check if key is NOT being pressed">
+        <Function name="IsKeyUp" retType="bool" paramCount="1" desc="Check if a key is NOT being pressed">
             <Param type="int" name="key" desc="" />
         </Function>
         <Function name="GetKeyPressed" retType="int" paramCount="0" desc="Get key pressed (keycode), call it multiple times for keys queued, returns 0 when the queue is empty">
@@ -1283,6 +1303,8 @@
             <Param type="float" name="leftMotor" desc="" />
             <Param type="float" name="rightMotor" desc="" />
             <Param type="float" name="duration" desc="" />
+        </Function>
+        <Function name="GetMouseButtonDownCount" retType="int" paramCount="0" desc="Get buttons count of currently pressed mouse buttons. Doesn't count touches.">
         </Function>
         <Function name="IsMouseButtonPressed" retType="bool" paramCount="1" desc="Check if mouse button has been pressed once">
             <Param type="int" name="button" desc="" />
@@ -1449,6 +1471,13 @@
             <Param type="Vector2" name="v3" desc="" />
             <Param type="Color" name="color" desc="" />
         </Function>
+        <Function name="DrawTriangleLinesEx" retType="void" paramCount="5" desc="Draw triangle outline with line thickness, counter-clockwise vertex order">
+            <Param type="Vector2" name="v1" desc="" />
+            <Param type="Vector2" name="v2" desc="" />
+            <Param type="Vector2" name="v3" desc="" />
+            <Param type="float" name="thick" desc="" />
+            <Param type="Color" name="color" desc="" />
+        </Function>
         <Function name="DrawTriangleFan" retType="void" paramCount="3" desc="Draw a triangle fan defined by points (first vertex is the center)">
             <Param type="const Vector2 *" name="points" desc="" />
             <Param type="int" name="pointCount" desc="" />
@@ -1590,6 +1619,15 @@
             <Param type="int" name="segments" desc="" />
             <Param type="Color" name="color" desc="" />
         </Function>
+        <Function name="DrawCircleSectorLinesEx" retType="void" paramCount="7" desc="Draw circle sector outline with thickness">
+            <Param type="Vector2" name="center" desc="" />
+            <Param type="float" name="radius" desc="" />
+            <Param type="float" name="startAngle" desc="" />
+            <Param type="float" name="endAngle" desc="" />
+            <Param type="int" name="segments" desc="" />
+            <Param type="float" name="thick" desc="" />
+            <Param type="Color" name="color" desc="" />
+        </Function>
         <Function name="DrawCircleLines" retType="void" paramCount="4" desc="Draw circle outline">
             <Param type="int" name="centerX" desc="" />
             <Param type="int" name="centerY" desc="" />
@@ -1633,6 +1671,13 @@
             <Param type="float" name="radiusV" desc="" />
             <Param type="Color" name="color" desc="" />
         </Function>
+        <Function name="DrawEllipseLinesEx" retType="void" paramCount="5" desc="Draw ellipse outline with line thickness">
+            <Param type="Vector2" name="center" desc="" />
+            <Param type="float" name="radiusH" desc="" />
+            <Param type="float" name="radiusV" desc="" />
+            <Param type="float" name="thick" desc="" />
+            <Param type="Color" name="color" desc="" />
+        </Function>
         <Function name="DrawRing" retType="void" paramCount="7" desc="Draw ring">
             <Param type="Vector2" name="center" desc="" />
             <Param type="float" name="innerRadius" desc="" />
@@ -1649,6 +1694,16 @@
             <Param type="float" name="startAngle" desc="" />
             <Param type="float" name="endAngle" desc="" />
             <Param type="int" name="segments" desc="" />
+            <Param type="Color" name="color" desc="" />
+        </Function>
+        <Function name="DrawRingLinesEx" retType="void" paramCount="8" desc="Draw ring outline with line thickness">
+            <Param type="Vector2" name="center" desc="" />
+            <Param type="float" name="innerRadius" desc="" />
+            <Param type="float" name="outerRadius" desc="" />
+            <Param type="float" name="startAngle" desc="" />
+            <Param type="float" name="endAngle" desc="" />
+            <Param type="int" name="segments" desc="" />
+            <Param type="float" name="thick" desc="" />
             <Param type="Color" name="color" desc="" />
         </Function>
         <Function name="DrawSplineLinear" retType="void" paramCount="4" desc="Draw spline: Linear, minimum 2 points">
@@ -1836,13 +1891,17 @@
         <Function name="LoadImageFromTexture" retType="Image" paramCount="1" desc="Load image from GPU texture data">
             <Param type="Texture2D" name="texture" desc="" />
         </Function>
+        <Function name="ReloadImageFromTexture" retType="Image *" paramCount="2" desc="Load image from GPU texture data, reuse previous image memory">
+            <Param type="Texture2D" name="texture" desc="" />
+            <Param type="Image *" name="image" desc="" />
+        </Function>
         <Function name="LoadImageFromScreen" retType="Image" paramCount="0" desc="Load image from screen buffer (screenshot)">
         </Function>
         <Function name="IsImageValid" retType="bool" paramCount="1" desc="Check if an image is valid (data and parameters)">
             <Param type="Image" name="image" desc="" />
         </Function>
-        <Function name="UnloadImage" retType="void" paramCount="1" desc="Unload image from CPU memory (RAM)">
-            <Param type="Image *" name="image" desc="" />
+        <Function name="UnloadImage" retType="Image" paramCount="1" desc="Unload image from CPU memory (RAM)">
+            <Param type="Image" name="image" desc="" />
         </Function>
         <Function name="ExportImage" retType="bool" paramCount="2" desc="Export image data to file, returns true on success">
             <Param type="Image" name="image" desc="" />
@@ -1912,6 +1971,66 @@
             <Param type="int" name="width" desc="" />
             <Param type="int" name="height" desc="" />
             <Param type="const char *" name="text" desc="" />
+        </Function>
+        <Function name="StbPerlinNoise3" retType="float" paramCount="6" desc="">
+            <Param type="float" name="x" desc="" />
+            <Param type="float" name="y" desc="" />
+            <Param type="float" name="z" desc="" />
+            <Param type="int" name="xWrap" desc="" />
+            <Param type="int" name="yWrap" desc="" />
+            <Param type="int" name="zWrap" desc="" />
+        </Function>
+        <Function name="StbPerlinNoise3Seed" retType="float" paramCount="7" desc="">
+            <Param type="float" name="x" desc="" />
+            <Param type="float" name="y" desc="" />
+            <Param type="float" name="z" desc="" />
+            <Param type="int" name="xWrap" desc="" />
+            <Param type="int" name="yWrap" desc="" />
+            <Param type="int" name="zWrap" desc="" />
+            <Param type="int" name="seed" desc="" />
+        </Function>
+        <Function name="StbPerlinRidgeNoise3" retType="float" paramCount="7" desc="">
+            <Param type="float" name="x" desc="" />
+            <Param type="float" name="y" desc="" />
+            <Param type="float" name="z" desc="" />
+            <Param type="float" name="lacunarity" desc="" />
+            <Param type="float" name="gain" desc="" />
+            <Param type="float" name="offset" desc="" />
+            <Param type="int" name="octaves" desc="" />
+        </Function>
+        <Function name="StbPerlinFbmNoise3" retType="float" paramCount="6" desc="">
+            <Param type="float" name="x" desc="" />
+            <Param type="float" name="y" desc="" />
+            <Param type="float" name="z" desc="" />
+            <Param type="float" name="lacunarity" desc="" />
+            <Param type="float" name="gain" desc="" />
+            <Param type="int" name="octaves" desc="" />
+        </Function>
+        <Function name="StbPerlinTurbulenceNoise3" retType="float" paramCount="6" desc="">
+            <Param type="float" name="x" desc="" />
+            <Param type="float" name="y" desc="" />
+            <Param type="float" name="z" desc="" />
+            <Param type="float" name="lacunarity" desc="" />
+            <Param type="float" name="gain" desc="" />
+            <Param type="int" name="octaves" desc="" />
+        </Function>
+        <Function name="StbPerlinNoise3WrapNonpow2" retType="float" paramCount="7" desc="">
+            <Param type="float" name="x" desc="" />
+            <Param type="float" name="y" desc="" />
+            <Param type="float" name="z" desc="" />
+            <Param type="int" name="xWrap" desc="" />
+            <Param type="int" name="yWrap" desc="" />
+            <Param type="int" name="zWrap" desc="" />
+            <Param type="unsigned char" name="seed" desc="" />
+        </Function>
+        <Function name="GenPerlinNoise2" retType="float" paramCount="2" desc="">
+            <Param type="float" name="x" desc="" />
+            <Param type="float" name="y" desc="" />
+        </Function>
+        <Function name="GenPerlinNoise3" retType="float" paramCount="3" desc="">
+            <Param type="float" name="x" desc="" />
+            <Param type="float" name="y" desc="" />
+            <Param type="float" name="z" desc="" />
         </Function>
         <Function name="ImageCopy" retType="Image" paramCount="1" desc="Create an image duplicate (useful for transformations)">
             <Param type="Image" name="image" desc="" />
@@ -2294,17 +2413,22 @@
             <Param type="int" name="width" desc="" />
             <Param type="int" name="height" desc="" />
         </Function>
-        <Function name="IsTextureValid" retType="bool" paramCount="1" desc="Check if texture is valid (loaded in GPU)">
+        <Function name="LoadRenderTextureEx" retType="RenderTexture2D" paramCount="3" desc="Load texture for rendering (framebuffer), with specific format">
+            <Param type="int" name="width" desc="" />
+            <Param type="int" name="height" desc="" />
+            <Param type="int" name="format" desc="" />
+        </Function>
+        <Function name="IsTextureValid" retType="bool" paramCount="1" desc="Check if a texture is valid (loaded in GPU)">
             <Param type="Texture2D" name="texture" desc="" />
         </Function>
-        <Function name="UnloadTexture" retType="void" paramCount="1" desc="Unload texture from GPU memory (VRAM)">
-            <Param type="Texture2D *" name="texture" desc="" />
+        <Function name="UnloadTexture" retType="Texture2D" paramCount="1" desc="Unload texture from GPU memory (VRAM)">
+            <Param type="Texture2D" name="texture" desc="" />
         </Function>
-        <Function name="IsRenderTextureValid" retType="bool" paramCount="1" desc="Check if render texture is valid (loaded in GPU)">
+        <Function name="IsRenderTextureValid" retType="bool" paramCount="1" desc="Check if a render texture is valid (loaded in GPU)">
             <Param type="RenderTexture2D" name="target" desc="" />
         </Function>
-        <Function name="UnloadRenderTexture" retType="void" paramCount="1" desc="Unload render texture from GPU memory (VRAM)">
-            <Param type="RenderTexture2D *" name="target" desc="" />
+        <Function name="UnloadRenderTexture" retType="RenderTexture2D" paramCount="1" desc="Unload render texture from GPU memory (VRAM)">
+            <Param type="RenderTexture2D" name="target" desc="" />
         </Function>
         <Function name="UpdateTexture" retType="void" paramCount="2" desc="Update GPU texture with new data (pixels should be able to fill texture)">
             <Param type="Texture2D" name="texture" desc="" />
@@ -2337,7 +2461,7 @@
             <Param type="Vector2" name="position" desc="" />
             <Param type="Color" name="tint" desc="" />
         </Function>
-        <Function name="DrawTextureEx" retType="void" paramCount="5" desc="Draw a Texture2D with rotation and scale">
+        <Function name="DrawTextureEx" retType="void" paramCount="5" desc="Draw a Texture2D with extended parameters">
             <Param type="Texture2D" name="texture" desc="" />
             <Param type="Vector2" name="position" desc="" />
             <Param type="float" name="rotation" desc="" />
@@ -2346,22 +2470,31 @@
         </Function>
         <Function name="DrawTextureRec" retType="void" paramCount="4" desc="Draw a part of a texture defined by a rectangle">
             <Param type="Texture2D" name="texture" desc="" />
-            <Param type="Rectangle" name="rec" desc="" />
+            <Param type="Rectangle" name="source" desc="" />
             <Param type="Vector2" name="position" desc="" />
             <Param type="Color" name="tint" desc="" />
         </Function>
-        <Function name="DrawTexturePro" retType="void" paramCount="6" desc="Draw a part of a texture defined by a source rectangle to destination rectangle, with scaling and rotation">
+        <Function name="DrawTexturePro" retType="void" paramCount="6" desc="Draw a part of a texture defined by a rectangle with 'pro' parameters">
             <Param type="Texture2D" name="texture" desc="" />
-            <Param type="Rectangle" name="srcrec" desc="" />
-            <Param type="Rectangle" name="dstrec" desc="" />
+            <Param type="Rectangle" name="source" desc="" />
+            <Param type="Rectangle" name="dest" desc="" />
             <Param type="Vector2" name="origin" desc="" />
             <Param type="float" name="rotation" desc="" />
+            <Param type="Color" name="tint" desc="" />
+        </Function>
+        <Function name="DrawTextureTiled" retType="void" paramCount="7" desc="Draw part of a texture (defined by a rectangle) with rotation and scale tiled into dest.">
+            <Param type="Texture2D" name="texture" desc="" />
+            <Param type="Rectangle" name="source" desc="" />
+            <Param type="Rectangle" name="dest" desc="" />
+            <Param type="Vector2" name="origin" desc="" />
+            <Param type="float" name="rotation" desc="" />
+            <Param type="float" name="scale" desc="" />
             <Param type="Color" name="tint" desc="" />
         </Function>
         <Function name="DrawTextureNPatch" retType="void" paramCount="6" desc="Draw a texture (or part of it) that stretches or shrinks nicely">
             <Param type="Texture2D" name="texture" desc="" />
             <Param type="NPatchInfo" name="nPatchInfo" desc="" />
-            <Param type="Rectangle" name="dstrec" desc="" />
+            <Param type="Rectangle" name="dest" desc="" />
             <Param type="Vector2" name="origin" desc="" />
             <Param type="float" name="rotation" desc="" />
             <Param type="Color" name="tint" desc="" />
@@ -2478,12 +2611,12 @@
             <Param type="int" name="padding" desc="" />
             <Param type="int" name="packMethod" desc="" />
         </Function>
-        <Function name="UnloadFontData" retType="void" paramCount="2" desc="Unload font chars info data (RAM)">
+        <Function name="UnloadFontData" retType="GlyphInfo*" paramCount="2" desc="Unload font chars info data (RAM)">
             <Param type="GlyphInfo *" name="glyphs" desc="" />
             <Param type="int" name="glyphCount" desc="" />
         </Function>
-        <Function name="UnloadFont" retType="void" paramCount="1" desc="Unload font from GPU memory (VRAM)">
-            <Param type="Font *" name="font" desc="" />
+        <Function name="UnloadFont" retType="Font" paramCount="1" desc="Unload font from GPU memory (VRAM)">
+            <Param type="Font" name="font" desc="" />
         </Function>
         <Function name="ExportFontAsCode" retType="bool" paramCount="2" desc="Export font as code file, returns true on success">
             <Param type="Font" name="font" desc="" />
@@ -2853,11 +2986,11 @@
         <Function name="LoadModelFromMesh" retType="Model" paramCount="1" desc="Load model from generated mesh (default material)">
             <Param type="Mesh" name="mesh" desc="" />
         </Function>
-        <Function name="IsModelValid" retType="bool" paramCount="1" desc="Check if model is valid (loaded in GPU, VAO/VBOs)">
+        <Function name="IsModelValid" retType="bool" paramCount="1" desc="Check if a model is valid (loaded in GPU, VAO/VBOs)">
             <Param type="Model" name="model" desc="" />
         </Function>
-        <Function name="UnloadModel" retType="void" paramCount="1" desc="Unload model (including meshes) from memory (RAM and/or VRAM)">
-            <Param type="Model *" name="model" desc="" />
+        <Function name="UnloadModel" retType="Model" paramCount="1" desc="Unload model (including meshes) from memory (RAM and/or VRAM)">
+            <Param type="Model" name="model" desc="" />
         </Function>
         <Function name="GetModelBoundingBox" retType="BoundingBox" paramCount="1" desc="Compute model bounding box limits (considers all meshes)">
             <Param type="Model" name="model" desc="" />
@@ -2931,8 +3064,8 @@
             <Param type="int" name="dataSize" desc="" />
             <Param type="int" name="offset" desc="" />
         </Function>
-        <Function name="UnloadMesh" retType="void" paramCount="1" desc="Unload mesh data from CPU and GPU">
-            <Param type="Mesh *" name="mesh" desc="" />
+        <Function name="UnloadMesh" retType="Mesh" paramCount="1" desc="Unload mesh data from CPU and GPU">
+            <Param type="Mesh" name="mesh" desc="" />
         </Function>
         <Function name="DrawMesh" retType="void" paramCount="3" desc="Draw a 3d mesh with material and transform">
             <Param type="Mesh" name="mesh" desc="" />
@@ -3020,11 +3153,11 @@
         </Function>
         <Function name="LoadMaterialDefault" retType="Material" paramCount="0" desc="Load default material (Supports: DIFFUSE, SPECULAR, NORMAL maps)">
         </Function>
-        <Function name="IsMaterialValid" retType="bool" paramCount="1" desc="Check if material is valid (shader assigned, map textures loaded in GPU)">
+        <Function name="IsMaterialValid" retType="bool" paramCount="1" desc="Check if a material is valid (shader assigned, map textures loaded in GPU)">
             <Param type="Material" name="material" desc="" />
         </Function>
-        <Function name="UnloadMaterial" retType="void" paramCount="1" desc="Unload material from GPU memory (VRAM)">
-            <Param type="Material *" name="material" desc="" />
+        <Function name="UnloadMaterial" retType="Material" paramCount="1" desc="Unload material from GPU memory (VRAM)">
+            <Param type="Material" name="material" desc="" />
         </Function>
         <Function name="SetMaterialTexture" retType="void" paramCount="3" desc="Set texture for a material map type (MATERIAL_MAP_DIFFUSE, MATERIAL_MAP_SPECULAR...)">
             <Param type="Material *" name="material" desc="" />
@@ -3053,7 +3186,7 @@
             <Param type="float" name="frameB" desc="" />
             <Param type="float" name="blend" desc="" />
         </Function>
-        <Function name="UnloadModelAnimations" retType="void" paramCount="2" desc="Unload animation array data">
+        <Function name="UnloadModelAnimations" retType="ModelAnimation*" paramCount="2" desc="Unload animation array data">
             <Param type="ModelAnimation *" name="animations" desc="" />
             <Param type="int" name="animCount" desc="" />
         </Function>
@@ -3142,13 +3275,13 @@
             <Param type="const void *" name="data" desc="" />
             <Param type="int" name="frameCount" desc="" />
         </Function>
-        <Function name="UnloadWave" retType="void" paramCount="1" desc="Unload wave data">
-            <Param type="Wave *" name="wave" desc="" />
+        <Function name="UnloadWave" retType="Wave" paramCount="1" desc="Unload wave data">
+            <Param type="Wave" name="wave" desc="" />
         </Function>
-        <Function name="UnloadSound" retType="void" paramCount="1" desc="Unload sound">
-            <Param type="Sound *" name="sound" desc="" />
+        <Function name="UnloadSound" retType="Sound" paramCount="1" desc="Unload sound">
+            <Param type="Sound" name="sound" desc="" />
         </Function>
-        <Function name="UnloadSoundAlias" retType="void" paramCount="1" desc="Unload sound alias (does not deallocate sample data)">
+        <Function name="UnloadSoundAlias" retType="Sound" paramCount="1" desc="Unload sound alias (does not deallocate sample data)">
             <Param type="Sound" name="alias" desc="" />
         </Function>
         <Function name="ExportWave" retType="bool" paramCount="2" desc="Export wave data to file, returns true on success">
@@ -3214,11 +3347,11 @@
             <Param type="const unsigned char *" name="data" desc="" />
             <Param type="int" name="dataSize" desc="" />
         </Function>
-        <Function name="IsMusicValid" retType="bool" paramCount="1" desc="Check if music stream is valid (context and buffers initialized)">
+        <Function name="IsMusicValid" retType="bool" paramCount="1" desc="Check if a music stream is valid (context and buffers initialized)">
             <Param type="Music" name="music" desc="" />
         </Function>
-        <Function name="UnloadMusicStream" retType="void" paramCount="1" desc="Unload music stream">
-            <Param type="Music *" name="music" desc="" />
+        <Function name="UnloadMusicStream" retType="Music" paramCount="1" desc="Unload music stream">
+            <Param type="Music" name="music" desc="" />
         </Function>
         <Function name="PlayMusicStream" retType="void" paramCount="1" desc="Start music playing">
             <Param type="Music" name="music" desc="" />
@@ -3268,8 +3401,8 @@
         <Function name="IsAudioStreamValid" retType="bool" paramCount="1" desc="Check if an audio stream is valid (buffers initialized)">
             <Param type="AudioStream" name="stream" desc="" />
         </Function>
-        <Function name="UnloadAudioStream" retType="void" paramCount="1" desc="Unload audio stream and free memory">
-            <Param type="AudioStream *" name="stream" desc="" />
+        <Function name="UnloadAudioStream" retType="AudioStream" paramCount="1" desc="Unload audio stream and free memory">
+            <Param type="AudioStream" name="stream" desc="" />
         </Function>
         <Function name="UpdateAudioStream" retType="void" paramCount="3" desc="Update audio stream buffers with data">
             <Param type="AudioStream" name="stream" desc="" />

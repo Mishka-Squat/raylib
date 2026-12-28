@@ -103,8 +103,8 @@ typedef enum {
 
 // Gesture event
 typedef struct {
-    int touchAction;
     int pointCount;
+    int touchState[MAX_TOUCH_POINTS];
     int pointId[MAX_TOUCH_POINTS];
     Vector2 position[MAX_TOUCH_POINTS];
 } GestureEvent;
@@ -122,7 +122,6 @@ typedef struct {
 extern "C" {            // Prevents name mangling of functions
 #endif
 
-void ProcessGestureEvent(GestureEvent event);           // Process gesture event and translate it into gestures
 void UpdateGestures(void);                              // Update gestures detected (must be called every frame)
 
 #if defined(RGESTURES_STANDALONE)
@@ -198,10 +197,11 @@ float GetGesturePinchAngle(void);                       // Get gesture pinch ang
 // Types and Structures Definition
 //----------------------------------------------------------------------------------
 
-// Gestures module state context [136 bytes]
+// Gestures module state context [296 bytes]
 typedef struct {
     unsigned int current;               // Current detected gesture
     unsigned int enabledFlags;          // Enabled gestures flags
+    GestureEvent input;                 // Touch input for current frame, filled before UpdateGestures()
     struct {
         int firstId;                    // Touch id for first touch point
         int pointCount;                 // Touch points counter
@@ -243,7 +243,7 @@ typedef struct {
 // Global Variables Definition
 //----------------------------------------------------------------------------------
 static GesturesData GESTURES = {
-    .current = GESTURE_NONE,        // No current gesture detected
+    .current = GESTURE_NONE,            // No current gesture detected
     .Touch.firstId = -1,
     .enabledFlags = 0b0000001111111111  // All gestures supported by default
 };
@@ -257,6 +257,7 @@ static float rgVector2Angle(Vector2 initialPosition, Vector2 finalPosition);
 static float rgVector2Distance(Vector2 v1, Vector2 v2);
 static bool rgVector2CloserThan(Vector2 v1, Vector2 v2, float distance);
 static double rgGetCurrentTime(void);
+static void ProcessGestureEvent(int touchAction, int pointCount, const Vector2 *position); // Process touch action and translate it into gestures
 
 //----------------------------------------------------------------------------------
 // Module Functions Definition
@@ -276,14 +277,14 @@ bool IsGestureDetected(unsigned int gesture)
 }
 
 // Process gesture event and translate it into gestures
-void ProcessGestureEvent(GestureEvent event)
+static void ProcessGestureEvent(int touchAction, int pointCount, const Vector2 *position)
 {
     // Reset required variables
-    GESTURES.Touch.pointCount = event.pointCount;      // Required on UpdateGestures()
+    GESTURES.Touch.pointCount = pointCount;      // Required on UpdateGestures()
 
     if (GESTURES.Touch.pointCount == 1)     // One touch point
     {
-        if (event.touchAction == TOUCH_ACTION_DOWN)
+        if (touchAction == TOUCH_ACTION_DOWN)
         {
             GESTURES.Touch.tapCounter++;    // Tap counter
 
@@ -291,7 +292,7 @@ void ProcessGestureEvent(GestureEvent event)
             if ((GESTURES.current == GESTURE_NONE)
                 && (GESTURES.Touch.tapCounter >= 2)
                 && ((rgGetCurrentTime() - GESTURES.Touch.eventTime) < TAP_TIMEOUT)
-                && rgVector2CloserThan(GESTURES.Touch.downPositionA, event.position[0], DOUBLETAP_RANGE))
+                && rgVector2CloserThan(GESTURES.Touch.downPositionA, position[0], DOUBLETAP_RANGE))
             {
                 GESTURES.current = GESTURE_DOUBLETAP;
                 GESTURES.Touch.tapCounter = 0;
@@ -302,21 +303,21 @@ void ProcessGestureEvent(GestureEvent event)
                 GESTURES.current = GESTURE_TAP;
             }
 
-            GESTURES.Touch.downPositionA = event.position[0];
-            GESTURES.Touch.downDragPosition = event.position[0];
+            GESTURES.Touch.downPositionA = position[0];
+            GESTURES.Touch.downDragPosition = position[0];
 
             GESTURES.Touch.upPosition = GESTURES.Touch.downPositionA;
             GESTURES.Touch.eventTime = rgGetCurrentTime();
 
             GESTURES.Swipe.startTime = rgGetCurrentTime();
-            GESTURES.Swipe.start = event.position[0];
+            GESTURES.Swipe.start = position[0];
 
             GESTURES.Drag.vector = (Vector2){ 0.0f, 0.0f };
         }
-        else if (event.touchAction == TOUCH_ACTION_UP)
+        else if (touchAction == TOUCH_ACTION_UP)
         {
             // A swipe can happen while the current gesture is drag, but (especially for web) also hold, so set upPosition for both cases
-            if (GESTURES.current == GESTURE_DRAG || GESTURES.current == GESTURE_HOLD) GESTURES.Touch.upPosition = event.position[0];
+            if (GESTURES.current == GESTURE_DRAG || GESTURES.current == GESTURE_HOLD) GESTURES.Touch.upPosition = position[0];
 
 			// NOTE(iga): Did I changed Drag to Swipe for some reason? Need explanation of that difference.
             // NOTE: GESTURES.Drag.intensity dependent on the resolution of the screen
@@ -349,28 +350,34 @@ void ProcessGestureEvent(GestureEvent event)
             GESTURES.Touch.downDragPosition = (Vector2){ 0.0f, 0.0f };
             GESTURES.Touch.pointCount = 0;
         }
-        else if (event.touchAction == TOUCH_ACTION_MOVE)
+        else if (touchAction == TOUCH_ACTION_MOVE)
         {
             Vector2 prevDownPositionA = GESTURES.Touch.moveDownPositionA;
-            GESTURES.Touch.moveDownPositionA = event.position[0];
+            GESTURES.Touch.moveDownPositionA = position[0];
 
             if (GESTURES.current == GESTURE_HOLD)
             {
-                if (GESTURES.Hold.resetRequired) GESTURES.Touch.downPositionA = event.position[0];
+                if (GESTURES.Hold.resetRequired) GESTURES.Touch.downPositionA = position[0];
 
                 GESTURES.Hold.resetRequired = false;
 
                 // Detect GESTURE_DRAG
+                // NOTE: Drag starts once touch point leaves DRAG_RANGE or, for smaller movements, after DRAG_TIMEOUT
                 if (((rgGetCurrentTime() - GESTURES.Touch.eventTime) > DRAG_TIMEOUT)
-                    || rgVector2CloserThan(GESTURES.Touch.downDragPosition, GESTURES.Touch.moveDownPositionA, DRAG_RANGE))
+                    || !rgVector2CloserThan(GESTURES.Touch.downDragPosition, GESTURES.Touch.moveDownPositionA, DRAG_RANGE))
                 {
                     GESTURES.Touch.eventTime = rgGetCurrentTime();
                     GESTURES.current = GESTURE_DRAG;
                 }
             }
 
-            if (GESTURES.current == GESTURE_DRAG) {
+            // Reset swipe start point on direction change, also for small movements before drag starts
+            if ((GESTURES.current == GESTURE_HOLD) || (GESTURES.current == GESTURE_DRAG)) {
                 float curDirection = rgVector2Direction(rgVector2Subtract(GESTURES.Touch.moveDownPositionA, prevDownPositionA));
+
+                // First movement from touch down, there is no previous direction to compare with
+                if ((prevDownPositionA.x == GESTURES.Touch.downDragPosition.x) && (prevDownPositionA.y == GESTURES.Touch.downDragPosition.y)) GESTURES.Drag.frameDirection = curDirection;
+
                 float delta = fabsf(curDirection - GESTURES.Drag.frameDirection);
                 if (delta > 180) delta = fabs(delta - 360);
                 if (delta > DRAG_DIRECTION) {
@@ -379,17 +386,20 @@ void ProcessGestureEvent(GestureEvent event)
                 }
 
                 GESTURES.Drag.frameDirection = curDirection;
+            }
+
+            if (GESTURES.current == GESTURE_DRAG) {
                 GESTURES.Drag.vector = rgVector2Subtract(GESTURES.Touch.moveDownPositionA, GESTURES.Touch.downDragPosition);
-                GESTURES.Drag.angle = 360.0f - rgVector2Angle(GESTURES.Touch.moveDownPositionA, GESTURES.Touch.downDragPosition);
+                GESTURES.Drag.angle = 360.0f - rgVector2Angle(GESTURES.Touch.downDragPosition, GESTURES.Touch.moveDownPositionA);
             }
         }
     }
     else if (GESTURES.Touch.pointCount == 2)    // Two touch points
     {
-        if (event.touchAction == TOUCH_ACTION_DOWN)
+        if (touchAction == TOUCH_ACTION_DOWN)
         {
-            GESTURES.Touch.downPositionA = event.position[0];
-            GESTURES.Touch.downPositionB = event.position[1];
+            GESTURES.Touch.downPositionA = position[0];
+            GESTURES.Touch.downPositionB = position[1];
 
             GESTURES.Touch.previousPositionA = GESTURES.Touch.downPositionA;
             GESTURES.Touch.previousPositionB = GESTURES.Touch.downPositionB;
@@ -401,12 +411,12 @@ void ProcessGestureEvent(GestureEvent event)
             GESTURES.current = GESTURE_HOLD;
             GESTURES.Hold.timeDuration = rgGetCurrentTime();
         }
-        else if (event.touchAction == TOUCH_ACTION_MOVE)
+        else if (touchAction == TOUCH_ACTION_MOVE)
         {
             GESTURES.Pinch.distance = rgVector2Distance(GESTURES.Touch.moveDownPositionA, GESTURES.Touch.moveDownPositionB);
 
-            GESTURES.Touch.moveDownPositionA = event.position[0];
-            GESTURES.Touch.moveDownPositionB = event.position[1];
+            GESTURES.Touch.moveDownPositionA = position[0];
+            GESTURES.Touch.moveDownPositionB = position[1];
 
             GESTURES.Pinch.vector = rgVector2Subtract(GESTURES.Touch.moveDownPositionB, GESTURES.Touch.moveDownPositionA);
 
@@ -425,7 +435,7 @@ void ProcessGestureEvent(GestureEvent event)
             // NOTE: Angle should be inverted in Y
             GESTURES.Pinch.angle = 360.0f - rgVector2Angle(GESTURES.Touch.moveDownPositionA, GESTURES.Touch.moveDownPositionB);
         }
-        else if (event.touchAction == TOUCH_ACTION_UP)
+        else if (touchAction == TOUCH_ACTION_UP)
         {
             GESTURES.Pinch.distance = 0.0f;
             GESTURES.Pinch.angle = 0.0f;
@@ -442,10 +452,10 @@ void ProcessGestureEvent(GestureEvent event)
 }
 
 // Update gestures detected (must be called every frame)
+// NOTE: Touch input in GESTURES.input is filled every frame, changes since previous frame
+// are translated into touch actions (DOWN, MOVE, UP) and processed by ProcessGestureEvent()
 void UpdateGestures(void)
 {
-    // NOTE: Gestures are processed through system callbacks on touch events
-
     // Detect GESTURE_HOLD
     if (((GESTURES.current == GESTURE_TAP) || (GESTURES.current == GESTURE_DOUBLETAP)) && (GESTURES.Touch.pointCount < 2))
     {
@@ -458,6 +468,43 @@ void UpdateGestures(void)
     {
         GESTURES.current = GESTURE_NONE;
     }
+
+    // Count touch points down
+    // NOTE: Touch point 0 is also the mouse on desktop platforms, so it is checked by state
+    const Vector2 *position = GESTURES.input.position;
+    int previousPointCount = GESTURES.Touch.pointCount;
+    int pointCount = 0;
+
+    if (GESTURES.input.touchState[0] != TOUCH_ACTION_UP)
+    {
+        pointCount = 1;
+        for (int i = 1; (i < GESTURES.input.pointCount) && (i < MAX_TOUCH_POINTS); i++)
+        {
+            if (GESTURES.input.touchState[i] != TOUCH_ACTION_UP) pointCount++;
+        }
+    }
+
+    // Movement is processed before release, last movement and release can happen in the same frame
+    bool moved = (position[0].x != GESTURES.Touch.moveDownPositionA.x) || (position[0].y != GESTURES.Touch.moveDownPositionA.y);
+    if (pointCount >= 2) moved = moved || (position[1].x != GESTURES.Touch.moveDownPositionB.x) || (position[1].y != GESTURES.Touch.moveDownPositionB.y);
+
+    if (moved && (previousPointCount > 0) && ((pointCount == previousPointCount) || ((pointCount == 0) && (previousPointCount == 1))))
+    {
+        ProcessGestureEvent(TOUCH_ACTION_MOVE, previousPointCount, position);
+    }
+
+    if (pointCount < previousPointCount) ProcessGestureEvent(TOUCH_ACTION_UP, previousPointCount, position);
+    else if (pointCount > previousPointCount)
+    {
+        // Register positions to detect movement and its direction from touch down
+        GESTURES.Touch.moveDownPositionA = position[0];
+        if (pointCount >= 2) GESTURES.Touch.moveDownPositionB = position[1];
+
+        if (previousPointCount == 0) ProcessGestureEvent(TOUCH_ACTION_DOWN, 1, position);
+        if (pointCount >= 2) ProcessGestureEvent(TOUCH_ACTION_DOWN, pointCount, position);
+    }
+
+    GESTURES.Touch.pointCount = pointCount;
 }
 
 // Get latest detected gesture
@@ -515,7 +562,7 @@ float GetGestureSwipeAngle(void)
 // Get drag vector (between initial touch point to current)
 Vector2 GetGestureDragVector(void)
 {
-    // NOTE: drag vector is calculated on one touch points TOUCH_ACTION_MOVE
+    // NOTE: drag vector is calculated every frame while touch point is down
 
     return GESTURES.Drag.vector;
 }
@@ -532,7 +579,7 @@ float GetGestureDragAngle(void)
 // Get distance between two pinch points
 Vector2 GetGesturePinchVector(void)
 {
-    // NOTE: Pinch distance is calculated on two touch points TOUCH_ACTION_MOVE
+    // NOTE: Pinch distance is calculated every frame while two touch points are down
 
     return GESTURES.Pinch.vector;
 }
@@ -541,7 +588,7 @@ Vector2 GetGesturePinchVector(void)
 // NOTE: Angle in degrees, horizontal-right is 0, counterclockwise
 float GetGesturePinchAngle(void)
 {
-    // NOTE: pinch angle is calculated on two touch points TOUCH_ACTION_MOVE
+    // NOTE: pinch angle is calculated every frame while two touch points are down
 
     return GESTURES.Pinch.angle;
 }

@@ -299,10 +299,10 @@ extern void LoadFontDefault(void)
         }
         else currentPosX = testPosX;
 
-        // NOTE: On default font character offsets and xAdvance are not required
+        // NOTE: On default font character offsets are not required, xAdvance is the character width
         defaultFont.glyphs[i].offsetX = 0;
         defaultFont.glyphs[i].offsetY = 0;
-        defaultFont.glyphs[i].advanceX = 0;
+        defaultFont.glyphs[i].advanceX = charsWidth[i];
 
         // Fill character image data from fontClear data
         defaultFont.glyphs[i].image = ImageFromImage(imFont, defaultFont.recs[i]);
@@ -334,6 +334,7 @@ Font GetFontDefault()
 }
 
 // Load Font from file into GPU memory (VRAM)
+// NOTE: Dependant on [rcore]: IsFileExtension()
 Font LoadFont(const char *fileName)
 {
     // Default values for ttf font generation
@@ -371,7 +372,7 @@ Font LoadFont(const char *fileName)
         UnloadImage(image);
     }
 
-    if (font.texture.id == 0) TRACELOG(LOG_WARNING, "FONT: [%s] Failed to load font texture -> Using default font", fileName);
+    if (font.texture.id == 0) TRACELOG(LOG_WARNING, "FONT: [%s] Failed to load font, using default font", fileName);
     else
     {
         SetTextureFilter(font.texture, TEXTURE_FILTER_POINT); // By default, set point filter (the best performance)
@@ -382,8 +383,9 @@ Font LoadFont(const char *fileName)
 }
 
 // Load font from file with defined codepoints and generation size
-// NOTE: NULL for codepoints and 0 for codepointCount to load the default character set (32..126),
-// font size is provided in pixels height
+// WARNING: fontSize must be provided in pixels and represents maximum glyph height
+// NOTE: codepoints + codepointCount define array of requested glyphs, use NULL and 0 to load the default character set (32..126)
+// NOTE: Dependant on [rcore]: LoadFileData(), UnloadFileData(), GetFileExtension()
 Font LoadFontEx(const char *fileName, int fontSize, const int *codepoints, int codepointCount)
 {
     Font font = { 0 };
@@ -417,9 +419,6 @@ Font LoadFontFromImage(Image image, Color key, int firstChar)
     int charSpacing = 0;
     int lineSpacing = 0;
 
-    int x = 0;
-    int y = 0;
-
     // Allocate a temporal arrays for glyphs data measures,
     // once the actual number of glyphs is obtained, copy data to a sized array
     int tempCharValues[MAX_GLYPHS_FROM_IMAGE] = { 0 };
@@ -428,6 +427,8 @@ Font LoadFontFromImage(Image image, Color key, int firstChar)
     Color *pixels = LoadImageColors(image);
 
     // Parse image data to get charSpacing and lineSpacing
+    int x = 0;
+    int y = 0;
     for (y = 0; y < image.height; y++)
     {
         for (x = 0; x < image.width; x++)
@@ -438,7 +439,12 @@ Font LoadFontFromImage(Image image, Color key, int firstChar)
         if (!COLOR_EQUAL(pixels[y*image.width + x], key)) break;
     }
 
-    if ((x == 0) || (y == 0)) return font; // Security check
+    // Security check
+    if ((x == 0) || (y == 0))
+    {
+        UnloadImageColors(pixels);
+        return font;
+    }
 
     charSpacing = x;
     lineSpacing = y;
@@ -489,7 +495,7 @@ Font LoadFontFromImage(Image image, Color key, int firstChar)
     for (int i = 0; i < image.height*image.width; i++) if (COLOR_EQUAL(pixels[i], key)) pixels[i] = BLANK;
 
     // Create a new image with the processed color data (key color replaced by BLANK)
-    Image fontClear = {
+    Image imFontClear = {
         .data = pixels,
         .width = image.width,
         .height = image.height,
@@ -498,14 +504,14 @@ Font LoadFontFromImage(Image image, Color key, int firstChar)
     };
 
     // Set font with all data parsed from image
-    font.texture = LoadTextureFromImage(fontClear); // Convert processed image to OpenGL texture
+    font.texture = LoadTextureFromImage(imFontClear); // Convert processed image to OpenGL texture
     font.glyphCount = index;
     font.glyphPadding = 0;
 
     // Populate tempCharValues and tempCharsRecs with glyphs data
     // Move temp data to sized charValues and charRecs arrays
-    font.glyphs = (GlyphInfo *)RL_MALLOC(font.glyphCount*sizeof(GlyphInfo));
-    font.recs = (Rectangle *)RL_MALLOC(font.glyphCount*sizeof(Rectangle));
+    font.glyphs = (GlyphInfo *)RL_CALLOC(font.glyphCount, sizeof(GlyphInfo));
+    font.recs = (Rectangle *)RL_CALLOC(font.glyphCount, sizeof(Rectangle));
 
     for (int i = 0; i < font.glyphCount; i++)
     {
@@ -514,16 +520,16 @@ Font LoadFontFromImage(Image image, Color key, int firstChar)
         // Get character rectangle in the font atlas texture
         font.recs[i] = tempCharRecs[i];
 
-        // NOTE: On image based fonts (XNA style), character offsets and xAdvance are not required (set to 0)
+        // NOTE: On image based fonts (XNA style), character offsets are not required (set to 0), xAdvance is the character width
         font.glyphs[i].offsetX = 0;
         font.glyphs[i].offsetY = 0;
-        font.glyphs[i].advanceX = 0;
+        font.glyphs[i].advanceX = (int)tempCharRecs[i].width;
 
-        // Fill character image data from fontClear data
-        font.glyphs[i].image = ImageFromImage(fontClear, tempCharRecs[i]);
+        // Fill character image data from imFontClear data
+        font.glyphs[i].image = ImageFromImage(imFontClear, tempCharRecs[i]);
     }
 
-    UnloadImage(fontClear);     // Unload processed image once converted to texture
+    UnloadImage(imFontClear);     // Unload processed image once converted to texture
 
     font.baseSize = (int)font.recs[0].height;
 
@@ -566,17 +572,17 @@ Font LoadFontFromMemory(const char *fileType, const unsigned char *fileData, int
     {
         font.glyphPadding = FONT_TTF_DEFAULT_CHARS_PADDING;
 
-        Image atlas = GenImageFontAtlas(font.glyphs, &font.recs, font.glyphCount, font.baseSize, font.glyphPadding, 0);
-        font.texture = LoadTextureFromImage(atlas);
+        Image imAtlas = GenImageFontAtlas(font.glyphs, &font.recs, font.glyphCount, font.baseSize, font.glyphPadding, 0);
+        font.texture = LoadTextureFromImage(imAtlas);
 
         // Update glyphs[i].image to use alpha, required to be used on ImageDrawText()
         for (int i = 0; i < font.glyphCount; i++)
         {
             UnloadImage(font.glyphs[i].image);
-            font.glyphs[i].image = ImageFromImage(atlas, font.recs[i]);
+            font.glyphs[i].image = ImageFromImage(imAtlas, font.recs[i]);
         }
 
-        UnloadImage(atlas);
+        UnloadImage(imAtlas);
 
         TRACELOG(LOG_INFO, "FONT: Data loaded successfully (%i pixel size | %i glyphs)", font.baseSize, font.glyphCount);
     }
@@ -634,7 +640,6 @@ GlyphInfo *LoadFontData(const unsigned char *fileData, int dataSize, int fontSiz
     {
         bool genFontChars = false;
         stbtt_fontinfo fontInfo = { 0 };
-        // TODO: Should a shallow copy be created to avoid "dealing" with a const user array?
         int *requiredCodepoints = (int *)codepoints;
 
         if (stbtt_InitFont(&fontInfo, (unsigned char *)fileData, 0)) // Initialize font for data reading
@@ -656,7 +661,7 @@ GlyphInfo *LoadFontData(const unsigned char *fileData, int dataSize, int fontSiz
             // NOTE: By default filling glyphCount consecutively, starting at 32 (Space)
             if (requiredCodepoints == NULL)
             {
-                requiredCodepoints = (int *)RL_MALLOC(codepointCount*sizeof(int));
+                requiredCodepoints = (int *)RL_CALLOC(codepointCount, sizeof(int));
                 for (int i = 0; i < codepointCount; i++) requiredCodepoints[i] = i + 32;
                 genFontChars = true;
             }
@@ -713,7 +718,7 @@ GlyphInfo *LoadFontData(const unsigned char *fileData, int dataSize, int fontSiz
                         default: break;
                     }
 
-                    if (glyphs[k].image.data != NULL)    // Glyph data has been found in the font
+                    if (glyphs[k].image.data != NULL) // Glyph data has been found in the font
                     {
                         stbtt_GetCodepointHMetrics(&fontInfo, cp, &glyphs[k].advanceX, NULL);
                         glyphs[k].advanceX = (int)((float)glyphs[k].advanceX*scaleFactor);
@@ -731,9 +736,24 @@ GlyphInfo *LoadFontData(const unsigned char *fileData, int dataSize, int fontSiz
                     }
                     //else TRACELOG(LOG_WARNING, "FONT: Glyph [0x%08x] has no image data available", cp); // Only reported for 0x20 and 0x3000
 
-                    // Create an empty image for Space character (0x20), useful for sprite font generation
-                    // NOTE: Another space to consider: 0x3000 (CJK - Ideographic Space)
-                    if ((cp == 0x20) || (cp == 0x3000))
+                    // Create an empty image for Unicode space characters, useful for sprite font generation
+                    if ((cp == 0x20) ||   // ASCII space
+                        (cp == 0xA0) ||   // No-break space
+                        (cp == 0x1680) || // Ogham Space Mark
+                        (cp == 0x2000) || // En Quad
+                        (cp == 0x2001) || // Em Quad
+                        (cp == 0x2002) || // En Space
+                        (cp == 0x2003) || // Em Space
+                        (cp == 0x2004) || // Three-per-em Space
+                        (cp == 0x2005) || // Four-per-em Space
+                        (cp == 0x2006) || // Six-per-em Space
+                        (cp == 0x2007) || // Figure Space
+                        (cp == 0x2008) || // Punctuation Space
+                        (cp == 0x2009) || // Thin Space
+                        (cp == 0x200A) || // Hair Space
+                        (cp == 0x202F) || // Narrow No-break Space
+                        (cp == 0x205F) || // Medium Mathematical Space
+                        (cp == 0x3000))   // Ideographic Space
                     {
                         stbtt_GetCodepointHMetrics(&fontInfo, cp, &glyphs[k].advanceX, NULL);
                         glyphs[k].advanceX = (int)((float)glyphs[k].advanceX*scaleFactor);
@@ -791,12 +811,12 @@ GlyphInfo *LoadFontData(const unsigned char *fileData, int dataSize, int fontSiz
 #if SUPPORT_FILEFORMAT_TTF || SUPPORT_FILEFORMAT_BDF
 Image GenImageFontAtlas(const GlyphInfo *glyphs, Rectangle **glyphRecs, int glyphCount, int fontSize, int padding, int packMethod)
 {
-    Image atlas = { 0 };
+    Image imAtlas = { 0 };
 
     if (glyphs == NULL)
     {
         TRACELOG(LOG_WARNING, "FONT: Provided glyphs info not valid, returning empty image atlas");
-        return atlas;
+        return imAtlas;
     }
 
     *glyphRecs = NULL;
@@ -805,15 +825,15 @@ Image GenImageFontAtlas(const GlyphInfo *glyphs, Rectangle **glyphRecs, int glyp
     glyphCount = (glyphCount > 0)? glyphCount : 95;
 
     // NOTE: Rectangles memory is loaded here!
-    Rectangle *recs = (Rectangle *)RL_MALLOC(glyphCount*sizeof(Rectangle));
+    Rectangle *recs = (Rectangle *)RL_CALLOC(glyphCount, sizeof(Rectangle));
 
     // Calculate image size based on total glyph width and glyph row count
     int totalWidth = 0;
-    int maxGlyphWidth = 0;
+    //int maxGlyphWidth = 0; // Not currently used
 
     for (int i = 0; i < glyphCount; i++)
     {
-        if (glyphs[i].image.width > maxGlyphWidth) maxGlyphWidth = glyphs[i].image.width;
+        //if (glyphs[i].image.width > maxGlyphWidth) maxGlyphWidth = glyphs[i].image.width;
         totalWidth += glyphs[i].image.width + 2*padding;
     }
 
@@ -828,24 +848,24 @@ Image GenImageFontAtlas(const GlyphInfo *glyphs, Rectangle **glyphRecs, int glyp
 
     if (totalArea < ((imageSize*imageSize)/2))
     {
-        atlas.width = imageSize;    // Atlas bitmap width
-        atlas.height = imageSize/2; // Atlas bitmap height
+        imAtlas.width = imageSize;    // Atlas bitmap width
+        imAtlas.height = imageSize/2; // Atlas bitmap height
     }
     else
     {
-        atlas.width = imageSize;   // Atlas bitmap width
-        atlas.height = imageSize;  // Atlas bitmap height
+        imAtlas.width = imageSize;   // Atlas bitmap width
+        imAtlas.height = imageSize;  // Atlas bitmap height
     }
 
-    int atlasDataSize = atlas.width*atlas.height; // Save total size for bounds checking
-    atlas.data = (unsigned char *)RL_CALLOC(atlasDataSize, 1); // Create a bitmap to store characters (8 bpp)
-    atlas.format = PIXELFORMAT_UNCOMPRESSED_GRAYSCALE;
-    atlas.mipmaps = 1;
+    int atlasDataSize = imAtlas.width*imAtlas.height; // Save total size for bounds checking
+    imAtlas.data = (unsigned char *)RL_CALLOC(atlasDataSize, 1); // Create a bitmap to store characters (8 bpp)
+    imAtlas.format = PIXELFORMAT_UNCOMPRESSED_GRAYSCALE;
+    imAtlas.mipmaps = 1;
 
     // DEBUG: View padding in the generated image setting a gray background...
-    //for (int i = 0; i < atlas.width*atlas.height; i++) ((unsigned char *)atlas.data)[i] = 100;
+    //for (int i = 0; i < imAtlas.width*imAtlas.height; i++) ((unsigned char *)imAtlas.data)[i] = 100;
 
-    if (packMethod == 0)   // Use basic packing algorithm
+    if (packMethod == 0) // Use basic packing algorithm
     {
         int offsetX = padding;
         int offsetY = padding;
@@ -854,7 +874,7 @@ Image GenImageFontAtlas(const GlyphInfo *glyphs, Rectangle **glyphRecs, int glyp
         for (int i = 0; i < glyphCount; i++)
         {
             // Check remaining space for glyph
-            if (offsetX >= (atlas.width - glyphs[i].image.width - 2*padding))
+            if (offsetX >= (imAtlas.width - glyphs[i].image.width - 2*padding))
             {
                 offsetX = padding;
 
@@ -863,19 +883,19 @@ Image GenImageFontAtlas(const GlyphInfo *glyphs, Rectangle **glyphRecs, int glyp
                 // height is bigger than fontSize, it could be up to (fontSize + 8)
                 offsetY += (fontSize + 2*padding);
 
-                if (offsetY > (atlas.height - fontSize - padding))
+                if (offsetY > (imAtlas.height - fontSize - padding))
                 {
                     TRACELOG(LOG_WARNING, "FONT: Updating atlas size to fit all characters");
 
                     // Update atlas size to fit all characters
-                    int updatedAtlasHeight = atlas.height*2;
-                    int updatedAtlasDataSize = atlas.width*updatedAtlasHeight;
+                    int updatedAtlasHeight = imAtlas.height*2;
+                    int updatedAtlasDataSize = imAtlas.width*updatedAtlasHeight;
                     unsigned char *updatedAtlasData = (unsigned char *)RL_CALLOC(updatedAtlasDataSize, 1);
 
-                    memcpy(updatedAtlasData, atlas.data, atlasDataSize);
-                    RL_FREE(atlas.data);
-                    atlas.data = updatedAtlasData;
-                    atlas.height = updatedAtlasHeight;
+                    memcpy(updatedAtlasData, imAtlas.data, atlasDataSize);
+                    RL_FREE(imAtlas.data);
+                    imAtlas.data = updatedAtlasData;
+                    imAtlas.height = updatedAtlasHeight;
                     atlasDataSize = updatedAtlasDataSize;
                 }
             }
@@ -889,9 +909,9 @@ Image GenImageFontAtlas(const GlyphInfo *glyphs, Rectangle **glyphRecs, int glyp
                     int destY = offsetY + y;
 
                     // Security: check both lower and upper bounds
-                    if ((destX >= 0) && (destX < atlas.width) && (destY >= 0) && (destY < atlas.height))
+                    if ((destX >= 0) && (destX < imAtlas.width) && (destY >= 0) && (destY < imAtlas.height))
                     {
-                        ((unsigned char *)atlas.data)[destY*atlas.width + destX] =
+                        ((unsigned char *)imAtlas.data)[destY*imAtlas.width + destX] =
                             ((unsigned char *)glyphs[i].image.data)[y*glyphs[i].image.width + x];
                     }
                 }
@@ -907,13 +927,13 @@ Image GenImageFontAtlas(const GlyphInfo *glyphs, Rectangle **glyphRecs, int glyp
             offsetX += (glyphs[i].image.width + 2*padding);
         }
     }
-    else if (packMethod == 1)  // Use Skyline rect packing algorithm (stb_pack_rect)
+    else if (packMethod == 1) // Use Skyline rect packing algorithm (stb_pack_rect)
     {
-        stbrp_context *context = (stbrp_context *)RL_MALLOC(sizeof(*context));
-        stbrp_node *nodes = (stbrp_node *)RL_MALLOC(glyphCount*sizeof(*nodes));
+        stbrp_context *context = (stbrp_context *)RL_CALLOC(1, sizeof(stbrp_context));
+        stbrp_node *nodes = (stbrp_node *)RL_CALLOC(glyphCount, sizeof(stbrp_node));
 
-        stbrp_init_target(context, atlas.width, atlas.height, nodes, glyphCount);
-        stbrp_rect *rects = (stbrp_rect *)RL_MALLOC(glyphCount*sizeof(stbrp_rect));
+        stbrp_init_target(context, imAtlas.width, imAtlas.height, nodes, glyphCount);
+        stbrp_rect *rects = (stbrp_rect *)RL_CALLOC(glyphCount, sizeof(stbrp_rect));
 
         // Fill rectangles for packaging
         for (int i = 0; i < glyphCount; i++)
@@ -945,9 +965,9 @@ Image GenImageFontAtlas(const GlyphInfo *glyphs, Rectangle **glyphRecs, int glyp
                         int destY = rects[i].y + padding + y;
 
                         // Security fix: check both lower and upper bounds
-                        if (destX >= 0 && destX < atlas.width && destY >= 0 && destY < atlas.height)
+                        if (destX >= 0 && destX < imAtlas.width && destY >= 0 && destY < imAtlas.height)
                         {
-                            ((unsigned char *)atlas.data)[destY*atlas.width + destX] =
+                            ((unsigned char *)imAtlas.data)[destY*imAtlas.width + destX] =
                                 ((unsigned char *)glyphs[i].image.data)[y*glyphs[i].image.width + x];
                         }
                     }
@@ -964,33 +984,33 @@ Image GenImageFontAtlas(const GlyphInfo *glyphs, Rectangle **glyphRecs, int glyp
     // Add a 3x3 white rectangle at the bottom-right corner of the generated atlas,
     // useful to use as the white texture to draw shapes with raylib
     // Security: ensure the atlas is large enough to hold a 3x3 rectangle
-    if ((FONT_ATLAS_CORNER_REC_SIZE > 0) && (atlas.width >= 3) && (atlas.height >= 3))
+    if ((FONT_ATLAS_CORNER_REC_SIZE > 0) && (imAtlas.width >= 3) && (imAtlas.height >= 3))
     {
-        for (int i = 0, k = atlas.width*atlas.height - 1; i < FONT_ATLAS_CORNER_REC_SIZE; i++)
+        for (int i = 0, k = imAtlas.width*imAtlas.height - 1; i < FONT_ATLAS_CORNER_REC_SIZE; i++)
         {
-            ((unsigned char *)atlas.data)[k - 0] = 255;
-            ((unsigned char *)atlas.data)[k - 1] = 255;
-            ((unsigned char *)atlas.data)[k - 2] = 255;
-            k -= atlas.width;
+            ((unsigned char *)imAtlas.data)[k - 0] = 255;
+            ((unsigned char *)imAtlas.data)[k - 1] = 255;
+            ((unsigned char *)imAtlas.data)[k - 2] = 255;
+            k -= imAtlas.width;
         }
     }
 
     // Convert image data from GRAYSCALE to GRAY_ALPHA
-    unsigned char *dataGrayAlpha = (unsigned char *)RL_MALLOC(atlas.width*atlas.height*sizeof(unsigned char)*2); // Two channels
+    unsigned char *dataGrayAlpha = (unsigned char *)RL_CALLOC(imAtlas.width*imAtlas.height*2, sizeof(unsigned char)); // Two channels
 
-    for (int i = 0, k = 0; i < atlas.width*atlas.height; i++, k += 2)
+    for (int i = 0, k = 0; i < imAtlas.width*imAtlas.height; i++, k += 2)
     {
         dataGrayAlpha[k] = 255;
-        dataGrayAlpha[k + 1] = ((unsigned char *)atlas.data)[i];
+        dataGrayAlpha[k + 1] = ((unsigned char *)imAtlas.data)[i];
     }
 
-    RL_FREE(atlas.data);
-    atlas.data = dataGrayAlpha;
-    atlas.format = PIXELFORMAT_UNCOMPRESSED_GRAY_ALPHA;
+    RL_FREE(imAtlas.data);
+    imAtlas.data = dataGrayAlpha;
+    imAtlas.format = PIXELFORMAT_UNCOMPRESSED_GRAY_ALPHA;
 
     *glyphRecs = recs;
 
-    return atlas;
+    return imAtlas;
 }
 #endif
 
@@ -1024,6 +1044,7 @@ Font UnloadFont(Font font)
 }
 
 // Export font as code file, returns true on success
+// NOTE: Dependant on [rcore]: SaveFileText(), GetFileNameWithoutExt()
 bool ExportFontAsCode(Font font, const char *fileName)
 {
     bool result = false;
@@ -1242,8 +1263,7 @@ void DrawTextEx(Font font, const char *text, Vector2 position, float fontSize, f
                 DrawTextCodepoint(font, codepoint, (Vector2){ position.x + textOffsetX, position.y + textOffsetY }, fontSize, tint);
             }
 
-            if (font.glyphs[index].advanceX == 0) textOffsetX += ((float)font.recs[index].width*scaleFactor + spacing);
-            else textOffsetX += ((float)font.glyphs[index].advanceX*scaleFactor + spacing);
+            textOffsetX += ((float)font.glyphs[index].advanceX*scaleFactor + spacing);
         }
 
         i += codepointByteCount;   // Move text bytes counter to next codepoint
@@ -1267,6 +1287,8 @@ void DrawTextPro(Font font, const char *text, Vector2 position, Vector2 origin, 
 // Draw one character (codepoint)
 void DrawTextCodepoint(Font font, int codepoint, Vector2 position, float fontSize, Color tint)
 {
+    if (font.texture.id == 0) font = GetFontDefault();  // Security check in case of not valid font
+
     // Character index position in sprite font
     // NOTE: In case a codepoint is not available in the font, index returned points to '?'
     int index = GetGlyphIndex(font, codepoint);
@@ -1291,6 +1313,8 @@ void DrawTextCodepoint(Font font, int codepoint, Vector2 position, float fontSiz
 // Draw multiple characters (codepoints)
 void DrawTextCodepoints(Font font, const int *codepoints, int codepointCount, Vector2 position, float fontSize, float spacing, Color tint)
 {
+    if (font.texture.id == 0) font = GetFontDefault();  // Security check in case of not valid font
+
     float textOffsetY = 0;          // Offset between lines (on linebreak '\n')
     float textOffsetX = 0.0f;       // Offset X to next character to draw
 
@@ -1313,8 +1337,7 @@ void DrawTextCodepoints(Font font, const int *codepoints, int codepointCount, Ve
                 DrawTextCodepoint(font, codepoints[i], (Vector2){ position.x + textOffsetX, position.y + textOffsetY }, fontSize, tint);
             }
 
-            if (font.glyphs[index].advanceX == 0) textOffsetX += ((float)font.recs[index].width*scaleFactor + spacing);
-            else textOffsetX += ((float)font.glyphs[index].advanceX*scaleFactor + spacing);
+            textOffsetX += ((float)font.glyphs[index].advanceX*scaleFactor + spacing);
         }
     }
 }
@@ -1375,8 +1398,7 @@ Vector2 MeasureTextEx(Font font, const char *text, float fontSize, float spacing
 
         if (letter != '\n')
         {
-            if (font.glyphs[index].advanceX > 0) textWidth += font.glyphs[index].advanceX;
-            else textWidth += (font.recs[index].width + font.glyphs[index].offsetX);
+            textWidth += font.glyphs[index].advanceX;
         }
         else
         {
@@ -1393,7 +1415,8 @@ Vector2 MeasureTextEx(Font font, const char *text, float fontSize, float spacing
 
     if (tempTextWidth < textWidth) tempTextWidth = textWidth;
 
-    textSize.x = tempTextWidth*scaleFactor + (float)((tempByteCounter - 1)*spacing);
+    textSize.x = tempTextWidth*scaleFactor;
+    if (tempByteCounter > 1) textSize.x += (tempByteCounter - 1)*spacing;
     textSize.y = textHeight;
 
     return textSize;
@@ -1431,8 +1454,7 @@ Vector2 MeasureTextCodepoints(Font font, const int *codepoints, int length, floa
         {
             glyphCounter++;
 
-            if (font.glyphs[index].advanceX > 0) textWidth += font.glyphs[index].advanceX;
-            else textWidth += (font.recs[index].width + font.glyphs[index].offsetX);
+            textWidth += font.glyphs[index].advanceX;
         }
         else
         {
@@ -1450,7 +1472,8 @@ Vector2 MeasureTextCodepoints(Font font, const int *codepoints, int length, floa
 
     if (tempTextWidth < textWidth) tempTextWidth = textWidth;
 
-    textSize.x = tempTextWidth*scaleFactor + (float)((tempGlyphCounter - 1)*spacing);
+    textSize.x = tempTextWidth*scaleFactor;
+    if (tempGlyphCounter > 1) textSize.x += (tempGlyphCounter - 1)*spacing;
     textSize.y = textHeight;
 
     return textSize;
@@ -1691,7 +1714,11 @@ int TextToInteger(const char *text)
 // WARNING: Only '.' character is understood as decimal point
 float TextToFloat(const char *text)
 {
-    float value = 0.0f;
+    // Up to 9 significant digits are read as an integer and scaled once at the end,
+    // later digits only move the decimal point
+    unsigned int digits = 0;
+    int digitCount = 0;
+    int exponent = 0;
     float sign = 1.0f;
 
     if (text != NULL)
@@ -1703,17 +1730,65 @@ float TextToFloat(const char *text)
         }
 
         int i = 0;
-        for (; ((text[i] >= '0') && (text[i] <= '9')); i++) value = value*10.0f + (float)(text[i] - '0');
-
-        if (text[i++] == '.')
+        for (; ((text[i] >= '0') && (text[i] <= '9')); i++)
         {
-            float divisor = 10.0f;
+            if (digitCount < 9)
+            {
+                digits = digits*10 + (unsigned int)(text[i] - '0');
+                if (digits > 0) digitCount++;
+            }
+            else exponent++;
+        }
+
+        if (text[i] == '.')
+        {
+            i++;
             for (; ((text[i] >= '0') && (text[i] <= '9')); i++)
             {
-                value += ((float)(text[i] - '0'))/divisor;
-                divisor = divisor*10.0f;
+                if (digitCount < 9)
+                {
+                    digits = digits*10 + (unsigned int)(text[i] - '0');
+                    if (digits > 0) digitCount++;
+                    exponent--;
+                }
             }
         }
+
+        if (((text[i] == 'e') || (text[i] == 'E')) && (i > 0))
+        {
+            int j = i + 1;
+            int exponentSign = 1;
+            int exponentValue = 0;
+
+            if ((text[j] == '+') || (text[j] == '-'))
+            {
+                if (text[j] == '-') exponentSign = -1;
+                j++;
+            }
+
+            if ((text[j] >= '0') && (text[j] <= '9'))
+            {
+                for (; ((text[j] >= '0') && (text[j] <= '9')); j++) if (exponentValue < 1000) exponentValue = exponentValue*10 + (text[j] - '0');
+                exponent += exponentSign*exponentValue;
+            }
+        }
+    }
+
+    float value = (float)digits;
+
+    if (value != 0.0f)
+    {
+        // Scale in exact steps of 1e10, stopping once the value overflows or underflows
+        while ((exponent > 10) && (value < 3.4e38f)) { value *= 1e10f; exponent -= 10; }
+        while ((exponent < -10) && (value > 0.0f)) { value /= 1e10f; exponent += 10; }
+
+        // Powers of ten up to 1e10 are exact in a float
+        int powerCount = (exponent < 0)? -exponent : exponent;
+        float power = 1.0f;
+        if (powerCount <= 10) for (int k = 0; k < powerCount; k++) power *= 10.0f;
+
+        if (exponent > 0) value *= power;
+        else if (exponent < 0) value /= power;
     }
 
     return value*sign;
@@ -1856,8 +1931,6 @@ char *TextReplace(const char *text, const char *search, const char *replacement)
 
         if ((textLen + count*(replaceLen - searchLen)) < (MAX_TEXT_BUFFER_LENGTH - 1))
         {
-            // TODO: Allow copying data replaced up to maximum buffer size and stop
-
             tempPtr = buffer; // Point to result start
 
             // First time through the loop, all the variable are set correctly from here on,
@@ -1866,7 +1939,7 @@ char *TextReplace(const char *text, const char *search, const char *replacement)
             //  - 'text' points to the remainder of text after "end of replace"
             while (count > 0)
             {
-                insertPoint = (char *)strstr(text, search);
+                insertPoint = strstr(text, search);
                 lastReplacePos = (int)(insertPoint - text);
 
                 memcpy(tempPtr, text, lastReplacePos);
@@ -1920,38 +1993,36 @@ char *TextReplaceAlloc(const char *text, const char *search, const char *replace
         for (count = 0; (temp = strstr(insertPoint, search)); count++) insertPoint = temp + searchLen;
 
         // Allocate returning string and point temp to it
-        int tempLen = textLen + (replaceLen - searchLen)*count + 1;
+        int tempLen = textLen + count*(replaceLen - searchLen) + 1;
+
         temp = result = (char *)RL_CALLOC(tempLen, sizeof(char));
 
-        if (result != NULL)   // Memory was allocated
+        // First time through the loop, all the variable are set correctly from here on,
+        //  - 'temp' points to the end of the result string
+        //  - 'insertPoint' points to the next occurrence of replace in text
+        //  - 'text' points to the remainder of text after "end of replace"
+        while (count > 0)
         {
-            // First time through the loop, all the variable are set correctly from here on,
-            //  - 'temp' points to the end of the result string
-            //  - 'insertPoint' points to the next occurrence of replace in text
-            //  - 'text' points to the remainder of text after "end of replace"
-            while (count > 0)
+            insertPoint = strstr(text, search);
+            lastReplacePos = (int)(insertPoint - text);
+
+            memcpy(temp, text, lastReplacePos);
+            temp += lastReplacePos;
+
+            if (replaceLen > 0)
             {
-                insertPoint = (char *)strstr(text, search);
-                lastReplacePos = (int)(insertPoint - text);
-
-                memcpy(temp, text, lastReplacePos);
-                temp += lastReplacePos;
-
-                if (replaceLen > 0)
-                {
-                    memcpy(temp, replacement, replaceLen);
-                    temp += replaceLen;
-                }
-
-                text += (lastReplacePos + searchLen); // Move to next "end of replace"
-
-                count--;
+                memcpy(temp, replacement, replaceLen);
+                temp += replaceLen;
             }
 
-            // Copy remaind text part after replacement to result (pointed by moving temp)
-            // NOTE: Text pointer internal copy has been updated along the process
-            memcpy(temp, text, TextLength(text));
+            text += (lastReplacePos + searchLen); // Move to next "end of replace"
+
+            count--;
         }
+
+        // Copy remaind text part after replacement to result (pointed by moving temp)
+        // NOTE: Text pointer internal copy has been updated along the process
+        memcpy(temp, text, TextLength(text));
     }
 
     return result;
@@ -2047,11 +2118,9 @@ char *TextInsert(const char *text, const char *insert, int position)
 
         if ((textLen + insertLen) < (MAX_TEXT_BUFFER_LENGTH - 1))
         {
-            // TODO: Allow copying data inserted up to maximum buffer size and stop
-
             for (int i = 0; i < position; i++) buffer[i] = text[i];
-            for (int i = position; i < insertLen + position; i++) buffer[i] = insert[i - position];
-            for (int i = (insertLen + position); i < (textLen + insertLen); i++) buffer[i] = text[i - insertLen];
+            for (int i = 0; i < insertLen; i++) buffer[i+position] = insert[i];
+            for (int i = position; i < textLen; i++) buffer[i+insertLen] = text[i];
 
             buffer[textLen + insertLen] = '\0'; // Add EOL
         }
@@ -2073,11 +2142,11 @@ char *TextInsertAlloc(const char *text, const char *insert, int position)
         if (position > textLen) position = textLen; // End of text string
         int insertLen = TextLength(insert);
 
-        result = (char *)RL_MALLOC(textLen + insertLen + 1);
+        result = (char *)RL_CALLOC(textLen + insertLen + 1, 1);
 
         for (int i = 0; i < position; i++) result[i] = text[i];
-        for (int i = position; i < (insertLen + position); i++) result[i] = insert[i - position];
-        for (int i = (insertLen + position); i < (textLen + insertLen); i++) result[i] = text[i - insertLen];
+        for (int i = 0; i < insertLen; i++) result[i + position] = insert[i];
+        for (int i = position; i < textLen; i++) result[i + insertLen] = text[i];
 
         result[textLen + insertLen] = '\0'; // Add EOL
     }
@@ -2101,7 +2170,7 @@ char *TextJoin(char **textList, int count, const char *delimiter)
         int textLength = TextLength(textList[i]);
 
         // Make sure joined text could fit inside MAX_TEXT_BUFFER_LENGTH
-        if ((totalLength + textLength + delimiterLen) < MAX_TEXT_BUFFER_LENGTH)
+        if ((totalLength + textLength + ((i < (count - 1))? delimiterLen : 0)) < MAX_TEXT_BUFFER_LENGTH)
         {
             memcpy(textPtr, textList[i], textLength);
             totalLength += textLength;
@@ -2141,17 +2210,18 @@ char **TextSplit(const char *text, char delimiter, int *count)
         counter = 1;
 
         // Count how many substrings ar found on text and set pointers to every one
-        for (int i = 0; i < MAX_TEXT_BUFFER_LENGTH; i++)
+        // NOTE: Last buffer byte is reserved to terminate the last substring
+        for (int i = 0; i < MAX_TEXT_BUFFER_LENGTH - 1; i++)
         {
             buffer[i] = text[i];
             if (buffer[i] == '\0') break;
             else if (buffer[i] == delimiter)
             {
                 buffer[i] = '\0';   // Set an end of string at this point
+                if (counter == MAX_TEXTSPLIT_COUNT) break;  // No room for more substrings, keep the last one complete
+
                 buffers[counter] = buffer + i + 1;
                 counter++;
-
-                if (counter == MAX_TEXTSPLIT_COUNT) break;
             }
         }
     }
@@ -2179,7 +2249,7 @@ int TextFindIndex(const char *text, const char *search)
 
     if (text != NULL)
     {
-        char *ptr = (char *)strstr(text, search);
+        char *ptr = strstr(text, search);
 
         if (ptr != NULL) position = (int)(ptr - text);
     }
@@ -2189,7 +2259,7 @@ int TextFindIndex(const char *text, const char *search)
 
 // Get upper case version of provided string
 // WARNING: Limited functionality, only basic characters set
-// TODO: Support UTF-8 diacritics to upper-case, check codepoints
+// TODO: Support UTF-8 diacritics (á, ñ, ü...) to upper-case, check codepoints
 char *TextToUpper(const char *text)
 {
     static char buffer[MAX_TEXT_BUFFER_LENGTH] = { 0 };
@@ -2233,7 +2303,7 @@ char *TextToPascal(const char *text)
     static char buffer[MAX_TEXT_BUFFER_LENGTH] = { 0 };
     memset(buffer, 0, MAX_TEXT_BUFFER_LENGTH);
 
-    if (text != NULL)
+    if ((text != NULL) && (text[0] != '\0'))
     {
         // Upper case first character
         if ((text[0] >= 'a') && (text[0] <= 'z')) buffer[0] = text[0] - 32;
@@ -2245,9 +2315,11 @@ char *TextToPascal(const char *text)
             if (text[j] != '_') buffer[i] = text[j];
             else
             {
-                j++;
+                while (text[j] == '_') j++;     // Skip one or more separators
+                if (text[j] == '\0') break;     // Text ends on a separator, nothing left to copy
+
                 if ((text[j] >= 'a') && (text[j] <= 'z')) buffer[i] = text[j] - 32;
-                else if ((text[j] >= '0') && (text[j] <= '9')) buffer[i] = text[j];
+                else buffer[i] = text[j];       // Character can not be upper-cased, copy it as is
             }
         }
     }
@@ -2315,7 +2387,7 @@ char *TextToCamel(const char *text)
     static char buffer[MAX_TEXT_BUFFER_LENGTH] = { 0 };
     memset(buffer, 0, MAX_TEXT_BUFFER_LENGTH);
 
-    if (text != NULL)
+    if ((text != NULL) && (text[0] != '\0'))
     {
         // Lower case first character
         if ((text[0] >= 'A') && (text[0] <= 'Z')) buffer[0] = text[0] + 32;
@@ -2327,8 +2399,11 @@ char *TextToCamel(const char *text)
             if (text[j] != '_') buffer[i] = text[j];
             else
             {
-                j++;
+                while (text[j] == '_') j++;     // Skip one or more separators
+                if (text[j] == '\0') break;     // Text ends on a separator, nothing left to copy
+
                 if ((text[j] >= 'a') && (text[j] <= 'z')) buffer[i] = text[j] - 32;
+                else buffer[i] = text[j];       // Character can not be upper-cased, copy it as is
             }
         }
     }
@@ -2510,7 +2585,7 @@ int GetCodepoint(const char *text, int *codepointSize)
         // [0]xC2-DF    [1]UTF8-tail(x80-BF)
         unsigned char octet1 = text[1];
 
-        if ((octet1 == '\0') || ((octet1 >> 6) != 2)) { *codepointSize = 2; return codepoint; } // Unexpected sequence
+        if ((octet1 == '\0') || ((octet1 >> 6) != 2)) return codepoint; // Unexpected sequence
 
         if ((octet >= 0xc2) && (octet <= 0xdf))
         {
@@ -2524,11 +2599,11 @@ int GetCodepoint(const char *text, int *codepointSize)
         unsigned char octet1 = text[1];
         unsigned char octet2 = '\0';
 
-        if ((octet1 == '\0') || ((octet1 >> 6) != 2)) { *codepointSize = 2; return codepoint; } // Unexpected sequence
+        if ((octet1 == '\0') || ((octet1 >> 6) != 2)) return codepoint; // Unexpected sequence
 
         octet2 = text[2];
 
-        if ((octet2 == '\0') || ((octet2 >> 6) != 2)) { *codepointSize = 3; return codepoint; } // Unexpected sequence
+        if ((octet2 == '\0') || ((octet2 >> 6) != 2)) { *codepointSize = 2; return codepoint; } // Unexpected sequence
 
         // [0]xE0    [1]xA0-BF       [2]UTF8-tail(x80-BF)
         // [0]xE1-EC [1]UTF8-tail    [2]UTF8-tail(x80-BF)
@@ -2536,7 +2611,7 @@ int GetCodepoint(const char *text, int *codepointSize)
         // [0]xEE-EF [1]UTF8-tail    [2]UTF8-tail(x80-BF)
 
         if (((octet == 0xe0) && !((octet1 >= 0xa0) && (octet1 <= 0xbf))) ||
-            ((octet == 0xed) && !((octet1 >= 0x80) && (octet1 <= 0x9f)))) { *codepointSize = 2; return codepoint; }
+            ((octet == 0xed) && !((octet1 >= 0x80) && (octet1 <= 0x9f)))) return codepoint;
 
         if ((octet >= 0xe0) && (octet <= 0xef))
         {
@@ -2553,22 +2628,22 @@ int GetCodepoint(const char *text, int *codepointSize)
         unsigned char octet2 = '\0';
         unsigned char octet3 = '\0';
 
-        if ((octet1 == '\0') || ((octet1 >> 6) != 2)) { *codepointSize = 2; return codepoint; }  // Unexpected sequence
+        if ((octet1 == '\0') || ((octet1 >> 6) != 2)) return codepoint;  // Unexpected sequence
 
         octet2 = text[2];
 
-        if ((octet2 == '\0') || ((octet2 >> 6) != 2)) { *codepointSize = 3; return codepoint; }  // Unexpected sequence
+        if ((octet2 == '\0') || ((octet2 >> 6) != 2)) { *codepointSize = 2; return codepoint; }  // Unexpected sequence
 
         octet3 = text[3];
 
-        if ((octet3 == '\0') || ((octet3 >> 6) != 2)) { *codepointSize = 4; return codepoint; }  // Unexpected sequence
+        if ((octet3 == '\0') || ((octet3 >> 6) != 2)) { *codepointSize = 3; return codepoint; }  // Unexpected sequence
 
         // [0]xF0       [1]x90-BF       [2]UTF8-tail  [3]UTF8-tail
         // [0]xF1-F3    [1]UTF8-tail    [2]UTF8-tail  [3]UTF8-tail
         // [0]xF4       [1]x80-8F       [2]UTF8-tail  [3]UTF8-tail
 
         if (((octet == 0xf0) && !((octet1 >= 0x90) && (octet1 <= 0xbf))) ||
-            ((octet == 0xf4) && !((octet1 >= 0x80) && (octet1 <= 0x8f)))) { *codepointSize = 2; return codepoint; } // Unexpected sequence
+            ((octet == 0xf4) && !((octet1 >= 0x80) && (octet1 <= 0x8f)))) return codepoint; // Unexpected sequence
 
         if (octet >= 0xf0)
         {
@@ -2753,7 +2828,7 @@ static Font LoadBMFont(const char *fileName)
         }
     }
 
-    Image fullFont = imFonts[0];
+    Image imFullFont = imFonts[0];
     for (int i = 1; i < pageCount; i++) UnloadImage(imFonts[i]);
 
     // If multiple atlas, then merge atlas
@@ -2761,26 +2836,26 @@ static Font LoadBMFont(const char *fileName)
     if (pageCount > 1)
     {
         // Resize font atlas to draw additional images
-        ImageResizeCanvas(&fullFont, imWidth, imHeight*pageCount, 0, 0, BLACK);
+        ImageResizeCanvas(&imFullFont, imWidth, imHeight*pageCount, 0, 0, BLACK);
 
         for (int i = 1; i < pageCount; i++)
         {
             Rectangle srcRec = { 0.0f, 0.0f, (float)imWidth, (float)imHeight };
             Rectangle dstRec = { 0.0f, (float)imHeight*(float)i, (float)imWidth, (float)imHeight };
-            ImageDrawImagePro(&fullFont, imFonts[i], srcRec, dstRec, (Vector2){ 0 }, 0.0f, WHITE);
+            ImageDrawImagePro(&imFullFont, imFonts[i], srcRec, dstRec, (Vector2){ 0 }, 0.0f, WHITE);
         }
     }
 
     RL_FREE(imFonts);
 
-    font.texture = LoadTextureFromImage(fullFont);
+    font.texture = LoadTextureFromImage(imFullFont);
 
     // Fill font characters info data
     font.baseSize = fontSize;
     font.glyphCount = glyphCount;
     font.glyphPadding = 0;
-    font.glyphs = (GlyphInfo *)RL_MALLOC(glyphCount*sizeof(GlyphInfo));
-    font.recs = (Rectangle *)RL_MALLOC(glyphCount*sizeof(Rectangle));
+    font.glyphs = (GlyphInfo *)RL_CALLOC(glyphCount, sizeof(GlyphInfo));
+    font.recs = (Rectangle *)RL_CALLOC(glyphCount, sizeof(Rectangle));
 
     int charId = 0;
     int charX = 0;
@@ -2799,7 +2874,7 @@ static Font LoadBMFont(const char *fileName)
                        &charId, &charX, &charY, &charWidth, &charHeight, &charOffsetX, &charOffsetY, &charAdvanceX, &pageID);
         fileTextPtr += (readBytes + 1);
 
-        if (readVars == 9)  // Make sure all char data has been properly read
+        if (readVars == 9) // Make sure all char data has been properly read
         {
             // Get character rectangle in the font atlas texture
             font.recs[i] = (Rectangle){ (float)charX, (float)charY + (float)imHeight*pageID, (float)charWidth, (float)charHeight };
@@ -2811,7 +2886,7 @@ static Font LoadBMFont(const char *fileName)
             font.glyphs[i].advanceX = charAdvanceX;
 
             // Fill character image data from full font data
-            font.glyphs[i].image = ImageFromImage(fullFont, font.recs[i]);
+            font.glyphs[i].image = ImageFromImage(imFullFont, font.recs[i]);
         }
         else
         {
@@ -2820,7 +2895,7 @@ static Font LoadBMFont(const char *fileName)
         }
     }
 
-    UnloadImage(fullFont);
+    UnloadImage(imFullFont);
     UnloadFileText(fileText);
 
     if (font.texture.id == 0)
@@ -2854,6 +2929,7 @@ static GlyphInfo *LoadFontDataBDF(const unsigned char *fileData, int dataSize, c
     char buffer[MAX_BUFFER_SIZE] = { 0 };
 
     GlyphInfo *glyphs = NULL;
+    GlyphInfo *outGlyphPtr = NULL;  // Pointer to output glyph info (NULL if not set)
     bool internalCodepoints = false;
 
     int totalReadBytes = 0;         // Data bytes read (total)
@@ -2870,6 +2946,7 @@ static GlyphInfo *LoadFontDataBDF(const unsigned char *fileData, int dataSize, c
     int fontBBxoff0 = 0;            // Font base character bounding box X0 offset
     int fontBByoff0 = 0;            // Font base character bounding box Y0 offset
     int fontAscent = 0;             // Font ascent
+    int fontDWidthX = 0;            // Font base character advance X
 
     bool charStarted = false;       // Has character started (STARTCHAR)
     bool charBitmapStarted = false; // Has bitmap data started (BITMAP)
@@ -2882,12 +2959,11 @@ static GlyphInfo *LoadFontDataBDF(const unsigned char *fileData, int dataSize, c
     int charDWidthX = 0;            // Character advance X
     int charDWidthY = 0;            // Character advance Y (unused)
 
-    int *requiredCodepoints = (int *)RL_MALLOC(codepointCount*sizeof(int));
-
     if (fileData == NULL) return glyphs;
 
     // In case no chars count provided, default to 95
     codepointCount = (codepointCount > 0)? codepointCount : 95;
+    int *requiredCodepoints = (int *)RL_CALLOC(codepointCount, sizeof(int));
 
     if (codepoints == NULL)
     {
@@ -2923,11 +2999,11 @@ static GlyphInfo *LoadFontDataBDF(const unsigned char *fileData, int dataSize, c
 
             if (charBitmapStarted)
             {
-                if (glyphs != NULL)
+                if (outGlyphPtr != NULL)
                 {
                     int pixelY = charBitmapNextRow++;
 
-                    if (pixelY >= glyphs->image.height) break;
+                    if (pixelY >= outGlyphPtr->image.height) break;
 
                     for (int x = 0; x < readBytes; x++)
                     {
@@ -2937,9 +3013,9 @@ static GlyphInfo *LoadFontDataBDF(const unsigned char *fileData, int dataSize, c
                         {
                             int pixelX = ((x*4) + bitX);
 
-                            if (pixelX >= glyphs->image.width) break;
+                            if (pixelX >= outGlyphPtr->image.width) break;
 
-                            if ((byte & (8 >> bitX)) > 0) ((unsigned char *)glyphs->image.data)[(pixelY*glyphs->image.width) + pixelX] = 255;
+                            if ((byte & (8 >> bitX)) > 0) ((unsigned char *)outGlyphPtr->image.data)[(pixelY*outGlyphPtr->image.width) + pixelX] = 255;
                         }
                     }
                 }
@@ -2971,30 +3047,32 @@ static GlyphInfo *LoadFontDataBDF(const unsigned char *fileData, int dataSize, c
             if (strstr(buffer, "BITMAP") != NULL)
             {
                 // Search for glyph index in codepoints
-                glyphs = NULL;
+                outGlyphPtr = NULL;
 
                 for (int index = 0; index < codepointCount; index++)
                 {
                     if (requiredCodepoints[index] == charEncoding)
                     {
-                        glyphs = &glyphs[index];
+                        outGlyphPtr = &glyphs[index];
                         break;
                     }
                 }
 
                 // Init glyph info
-                if (glyphs != NULL)
+                if (outGlyphPtr != NULL)
                 {
-                    glyphs->value = charEncoding;
-                    glyphs->offsetX = charBBxoff0 + fontBByoff0;
-                    glyphs->offsetY = fontBBh - (charBBh + charBByoff0 + fontBByoff0 + fontAscent);
-                    glyphs->advanceX = charDWidthX;
+                    outGlyphPtr->value = charEncoding;
+                    // BBX offsets place the glyph bitmap relative to the pen position on the baseline,
+                    // raylib offsets are measured from the top of the line, fontAscent above the baseline
+                    outGlyphPtr->offsetX = charBBxoff0;
+                    outGlyphPtr->offsetY = fontAscent - (charBBh + charBByoff0);
+                    outGlyphPtr->advanceX = charDWidthX;
 
-                    glyphs->image.data = RL_CALLOC(charBBw*charBBh, 1);
-                    glyphs->image.width = charBBw;
-                    glyphs->image.height = charBBh;
-                    glyphs->image.mipmaps = 1;
-                    glyphs->image.format = PIXELFORMAT_UNCOMPRESSED_GRAYSCALE;
+                    outGlyphPtr->image.data = RL_CALLOC(charBBw*charBBh, 1);
+                    outGlyphPtr->image.width = charBBw;
+                    outGlyphPtr->image.height = charBBh;
+                    outGlyphPtr->image.mipmaps = 1;
+                    outGlyphPtr->image.format = PIXELFORMAT_UNCOMPRESSED_GRAYSCALE;
                 }
 
                 charBitmapStarted = true;
@@ -3030,6 +3108,7 @@ static GlyphInfo *LoadFontDataBDF(const unsigned char *fileData, int dataSize, c
             if (strstr(buffer, "FONTBOUNDINGBOX") != NULL)
             {
                 readVars = sscanf(buffer, "FONTBOUNDINGBOX %i %i %i %i", &fontBBw, &fontBBh, &fontBBxoff0, &fontBByoff0);
+                fontAscent = fontBBh + fontBByoff0; // Default if FONT_ASCENT property is not provided
                 continue;
             }
 
@@ -3040,19 +3119,26 @@ static GlyphInfo *LoadFontDataBDF(const unsigned char *fileData, int dataSize, c
                 continue;
             }
 
+            // DWIDTH
+            if (strstr(buffer, "DWIDTH ") != NULL)
+            {
+                readVars = sscanf(buffer, "DWIDTH %i", &fontDWidthX);
+                continue;
+            }
+
             // STARTCHAR
             if (strstr(buffer, "STARTCHAR") != NULL)
             {
                 charStarted = true;
                 charEncoding = -1;
-                glyphs = NULL;
+                outGlyphPtr = NULL;
                 charBBw = 0;
                 charBBh = 0;
                 charBBxoff0 = 0;
                 charBByoff0 = 0;
-                charDWidthX = 0;
+                charDWidthX = fontDWidthX; // Default if the character has no DWIDTH
                 charDWidthY = 0;
-                glyphs = NULL;
+                outGlyphPtr = NULL;
                 charBitmapStarted = false;
                 charBitmapNextRow = 0;
                 continue;

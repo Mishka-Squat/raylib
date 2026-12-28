@@ -53,6 +53,7 @@
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <dbt.h>
 
 #undef CloseWindow      // raylib symbol collision
 #undef Rectangle        // raylib symbol collision
@@ -66,8 +67,24 @@
 #undef DrawTextExW
 
 #include <windowsx.h>
-#include <shellscalingapi.h>
-#include <versionhelpers.h>
+
+// Avoid including shellscalingapi.h by defining these two enums directly
+#ifndef DPI_ENUMS_DECLARED
+typedef enum PROCESS_DPI_AWARENESS {
+    PROCESS_DPI_UNAWARE = 0,
+    PROCESS_SYSTEM_DPI_AWARE = 1,
+    PROCESS_PER_MONITOR_DPI_AWARE = 2
+} PROCESS_DPI_AWARENESS;
+
+typedef enum MONITOR_DPI_TYPE {
+    MDT_EFFECTIVE_DPI = 0,
+    MDT_ANGULAR_DPI = 1,
+    MDT_RAW_DPI = 2,
+    MDT_DEFAULT = MDT_EFFECTIVE_DPI
+} MONITOR_DPI_TYPE;
+
+#define DPI_ENUMS_DECLARED
+#endif
 
 #include <malloc.h>          // Required for alloca()
 
@@ -75,9 +92,93 @@
     #include <GL/gl.h>
 #endif
 
+#define WIN32_CLIPBOARD_IMPLEMENTATION
+#define WINUSER_ALREADY_INCLUDED
+#define WINBASE_ALREADY_INCLUDED
+#define WINGDI_ALREADY_INCLUDED
+#include "../external/win32_clipboard.h"
+
+// Simple macro test to see if newer monitor API functions are available
+#if defined(QDC_ONLY_ACTIVE_PATHS)
+    #define WIN32_HAS_DISPLAY_CONFIG
+#endif
+
+// Avoid including xinput.h by defining the stable XInput ABI constants and structs directly
+#ifndef XUSER_MAX_COUNT
+    #define XUSER_MAX_COUNT                 4
+    #define XINPUT_FLAG_GAMEPAD             0x00000001
+
+    #define XINPUT_GAMEPAD_DPAD_UP          0x0001
+    #define XINPUT_GAMEPAD_DPAD_DOWN        0x0002
+    #define XINPUT_GAMEPAD_DPAD_LEFT        0x0004
+    #define XINPUT_GAMEPAD_DPAD_RIGHT       0x0008
+    #define XINPUT_GAMEPAD_START            0x0010
+    #define XINPUT_GAMEPAD_BACK             0x0020
+    #define XINPUT_GAMEPAD_LEFT_THUMB       0x0040
+    #define XINPUT_GAMEPAD_RIGHT_THUMB      0x0080
+    #define XINPUT_GAMEPAD_LEFT_SHOULDER    0x0100
+    #define XINPUT_GAMEPAD_RIGHT_SHOULDER   0x0200
+    #define XINPUT_GAMEPAD_A                0x1000
+    #define XINPUT_GAMEPAD_B                0x2000
+    #define XINPUT_GAMEPAD_X                0x4000
+    #define XINPUT_GAMEPAD_Y                0x8000
+
+    #define XINPUT_GAMEPAD_TRIGGER_THRESHOLD    30
+
+    typedef struct {
+        WORD wButtons;
+        BYTE bLeftTrigger;
+        BYTE bRightTrigger;
+        SHORT sThumbLX;
+        SHORT sThumbLY;
+        SHORT sThumbRX;
+        SHORT sThumbRY;
+    } XINPUT_GAMEPAD;
+
+    typedef struct {
+        DWORD dwPacketNumber;
+        XINPUT_GAMEPAD Gamepad;
+    } XINPUT_STATE;
+
+    typedef struct {
+        WORD wLeftMotorSpeed;
+        WORD wRightMotorSpeed;
+    } XINPUT_VIBRATION;
+
+    typedef struct {
+        BYTE Type;
+        BYTE SubType;
+        WORD Flags;
+        XINPUT_GAMEPAD Gamepad;
+        XINPUT_VIBRATION Vibration;
+    } XINPUT_CAPABILITIES;
+#endif
+
+// Undocumented XInput 1.3/1.4 Guide button mask exposed via XInputGetStateEx (ordinal 100)
+#ifndef XINPUT_GAMEPAD_GUIDE
+    #define XINPUT_GAMEPAD_GUIDE            0x0400
+#endif
+
+// XInput 1.4 (Win8+) constants missing from older xinput.h headers
+#ifndef XINPUT_CAPS_WIRELESS
+    #define XINPUT_CAPS_WIRELESS            0x0002
+#endif
+
 //----------------------------------------------------------------------------------
 // Types and Structures Definition
 //----------------------------------------------------------------------------------
+
+typedef struct {
+    HMONITOR handle;            // Win32 monitor handle
+    char *name;                 // Human-readable UTF-8 name
+    int x;                      // Virtual desktop X position
+    int y;                      // Virtual desktop Y position
+    int width;                  // Current mode width (pixels)
+    int height;                 // Current mode height (pixels)
+    int physicalWidth;          // Physical width (mm)
+    int physicalHeight;         // Physical height (mm)
+    int refreshRate;            // Current mode refresh rate (Hz)
+} Win32Monitor;
 
 // NOTE: appScreenSize is the last screen size requested by the app,
 // the backend must keep the client area this size (after DPI scaling is applied)
@@ -87,23 +188,66 @@ typedef struct {
     HDC hdc;                // Graphic context handler
     HGLRC glContext;        // OpenGL context handler
 
+    HICON largeIcon;        // Large icon typically used for the taskbar
+    HICON smallIcon;        // Small icon typically used for the window's title bar
+
+    HCURSOR cursorHandle;   // System cursor handle
+
     // Software renderer variables
     HDC hdcmem;             // Memory graphic context handler
     HBITMAP hbitmap;        // GDI bitmap handler
     unsigned int *pixels;   // Pointer to pixel data buffer (BGRA format)
 
-    unsigned int appScreenWidth;
-    unsigned int appScreenHeight;
+    // Xinput data
+    HDEVNOTIFY deviceNotify;
+    double gamepadVibrationEndTime[MAX_GAMEPADS];
+
+    int previousRenderWidth;
+    int previousRenderHeight;
+    int appScreenWidth;
+    int appScreenHeight;
     unsigned int desiredFlags;
 
+    bool perMonitorDPIAwareV2; // Flag to check DPI-awareness level. This is used mainly to distinguish between per-monitor DPI awareness v1 and v2
+
+    Win32Monitor *monitors;
+    int monitorCount;
+    int monitorCapacity;
+    int currentMonitor;
+
     LARGE_INTEGER timerFrequency;
+
+    char *clipboardText;
 } PlatformData;
+
+typedef HANDLE HDROP;
 
 // Define WGL function pointer types (no wglext.h needed)
 typedef HGLRC (WINAPI *PFNWGLCREATECONTEXTATTRIBSARBPROC)(HDC, HGLRC, const int *);
 typedef BOOL (WINAPI *PFNWGLCHOOSEPIXELFORMATARBPROC)(HDC, const int *, const FLOAT *, UINT, int *, UINT *);
 typedef BOOL (WINAPI *PFNWGLSWAPINTERVALEXTPROC)(int);
 typedef const char *(WINAPI *PFNWGLGETEXTENSIONSSTRINGARBPROC)(HDC hdc);
+
+// Define Win32 function pointer types
+typedef UINT (WINAPI *GetDpiForWindowProc)(HWND hwnd);
+typedef BOOL (WINAPI *AdjustWindowRectExForDpiProc)(LPRECT lpRect, DWORD dwStyle, BOOL bMenu, DWORD dwExStyle, UINT dpi);
+typedef BOOL (WINAPI *SetProcessDpiAwarenessContextProc)(HANDLE value);
+typedef HRESULT (WINAPI *SetProcessDpiAwarenessProc)(PROCESS_DPI_AWARENESS value);
+typedef BOOL (WINAPI *SetProcessDPIAwareProc)(void);
+typedef HRESULT (WINAPI *GetDpiForMonitorProc)(HMONITOR monitor, MONITOR_DPI_TYPE dpiType, UINT *dpiX, UINT *dpiY);
+typedef HANDLE (WINAPI *GetThreadDpiAwarenessContextProc)(void);
+typedef BOOL (WINAPI *AreDpiAwarenessContextsEqualProc)(HANDLE a, HANDLE b);
+
+#ifdef WIN32_HAS_DISPLAY_CONFIG
+typedef LONG (WINAPI *GetDisplayConfigBufferSizesProc)(UINT32 flags, UINT32 *numPathArrayElements, UINT32 *numModeInfoArrayElements);
+typedef LONG (WINAPI *QueryDisplayConfigProc)(UINT32 flags, UINT32 *numPathArrayElements, DISPLAYCONFIG_PATH_INFO *pathArray, UINT32 *numModeInfoArrayElements,
+    DISPLAYCONFIG_MODE_INFO *modeInfoArray, DISPLAYCONFIG_TOPOLOGY_ID *currentTopologyId);
+typedef LONG (WINAPI *DisplayConfigGetDeviceInfoProc)(DISPLAYCONFIG_DEVICE_INFO_HEADER *requestPacket);
+#endif
+
+typedef DWORD (WINAPI *XInputGetStateProc)(DWORD dwUserIndex, XINPUT_STATE *pState);
+typedef DWORD (WINAPI *XInputSetStateProc)(DWORD dwUserIndex, XINPUT_VIBRATION *pVibration);
+typedef DWORD (WINAPI *XInputGetCapabilitiesProc)(DWORD dwUserIndex, DWORD dwFlags, XINPUT_CAPABILITIES *pCapabilities);
 
 //----------------------------------------------------------------------------------
 // Global Variables Definition
@@ -117,6 +261,30 @@ static PFNWGLCREATECONTEXTATTRIBSARBPROC wglCreateContextAttribsARB = NULL;
 static PFNWGLCHOOSEPIXELFORMATARBPROC wglChoosePixelFormatARB = NULL;
 static PFNWGLSWAPINTERVALEXTPROC wglSwapIntervalEXT = NULL;
 static PFNWGLGETEXTENSIONSSTRINGARBPROC wglGetExtensionsStringARB = NULL;
+
+// Win32 functions that need to be dynamically loaded to support older versions of Windows
+// Before calling any of these functions, they should be null-checked
+static GetDpiForWindowProc pGetDpiForWindow = NULL;
+static AdjustWindowRectExForDpiProc pAdjustWindowRectExForDpi = NULL;
+static SetProcessDpiAwarenessContextProc pSetProcessDpiAwarenessContext = NULL;
+static SetProcessDpiAwarenessProc pSetProcessDpiAwareness = NULL;
+static SetProcessDPIAwareProc pSetProcessDPIAware = NULL;
+static GetDpiForMonitorProc pGetDpiForMonitor = NULL;
+static GetThreadDpiAwarenessContextProc pGetThreadDpiAwarenessContext = NULL;
+static AreDpiAwarenessContextsEqualProc pAreDpiAwarenessContextsEqual = NULL;
+
+#ifdef WIN32_HAS_DISPLAY_CONFIG
+static GetDisplayConfigBufferSizesProc pGetDisplayConfigBufferSizes = NULL;
+static QueryDisplayConfigProc pQueryDisplayConfig = NULL;
+static DisplayConfigGetDeviceInfoProc pDisplayConfigGetDeviceInfo = NULL;
+#endif
+
+static XInputGetStateProc pXInputGetState = NULL;
+static XInputSetStateProc pXInputSetState = NULL;
+static XInputGetCapabilitiesProc pXInputGetCapabilities = NULL;
+
+static HMODULE shcore = NULL; // shcore.dll (Windows 8.1 and early versions of Windows 10): loaded once, NULL on other versions
+static HMODULE xinput = NULL; // XInput DLL (xinput1_4.dll down to xinput1_1.dll): loaded once, NULL if unavailable
 
 // --------------------------------------------------------------------------------
 // This part of the file contains pure functions that never access global state
@@ -150,11 +318,14 @@ static PFNWGLGETEXTENSIONSSTRINGARBPROC wglGetExtensionsStringARB = NULL;
 
 #define CLASS_NAME              L"raylibWindow"
 
-#define FLAG_MASK_OPTIONAL      (FLAG_VSYNC_HINT)
+#define FLAG_MASK_OPTIONAL      (FLAG_VSYNC_HINT | FLAG_WINDOW_UNFOCUSED)
 #define FLAG_MASK_REQUIRED      ~(FLAG_MASK_OPTIONAL)
 
 // Flags that have no operations to perform during an update
 #define FLAG_MASK_NO_UPDATE     (FLAG_WINDOW_HIGHDPI | FLAG_MSAA_4X_HINT)
+
+// Lowest extended-key scancode, start of keyboardKeyFromExtendedScancode[]
+#define EXTENDED_KEY_OFFSET     0x1C
 
 #define WGL_DRAW_TO_WINDOW_ARB              0x2001
 #define WGL_ACCELERATION_ARB                0x2003
@@ -195,6 +366,26 @@ static PFNWGLGETEXTENSIONSSTRINGARBPROC wglGetExtensionsStringARB = NULL;
 #define WGL_CONTEXT_ES_PROFILE_BIT_EXT        0x00000004
 #define WGL_CONTEXT_ES2_PROFILE_BIT_EXT        0x00000004
 
+// Polyfill macro definitions and enums for older Windows SDKs
+#ifndef WM_DPICHANGED
+    #define WM_DPICHANGED                   0x02E0
+#endif
+
+#ifndef WM_GETDPISCALEDSIZE
+    #define WM_GETDPISCALEDSIZE             0x02E4
+#endif
+
+#ifndef WM_MOUSEHWHEEL
+    #define WM_MOUSEHWHEEL                  0x020E
+#endif
+
+#ifndef DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE
+    #define DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE ((HANDLE)-3)
+#endif
+#ifndef DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+    #define DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 ((HANDLE)-4)
+#endif
+
 //----------------------------------------------------------------------------------
 // Types and Structures Definition
 //----------------------------------------------------------------------------------
@@ -212,13 +403,131 @@ typedef struct {
     DWORD clear;
 } FlagsOp;
 
-// Monitor info type
-typedef struct {
-    HMONITOR needle;
-    int index;
-    int matchIndex;
-    RECT rect;
-} MonitorInfo;
+//----------------------------------------------------------------------------------
+// Global Const Variables Definition
+//----------------------------------------------------------------------------------
+// Maps scancodes to Raylib keys
+static const unsigned short keyboardKeyFromScancode[] = {
+    [0x01] = KEY_ESCAPE,
+    [0x02] = KEY_ONE,
+    [0x03] = KEY_TWO,
+    [0x04] = KEY_THREE,
+    [0x05] = KEY_FOUR,
+    [0x06] = KEY_FIVE,
+    [0x07] = KEY_SIX,
+    [0x08] = KEY_SEVEN,
+    [0x09] = KEY_EIGHT,
+    [0x0A] = KEY_NINE,
+    [0x0B] = KEY_ZERO,
+    [0x0C] = KEY_MINUS,
+    [0x0D] = KEY_EQUAL,
+    [0x0E] = KEY_BACKSPACE,
+    [0x0F] = KEY_TAB,
+    [0x10] = KEY_Q,
+    [0x11] = KEY_W,
+    [0x12] = KEY_E,
+    [0x13] = KEY_R,
+    [0x14] = KEY_T,
+    [0x15] = KEY_Y,
+    [0x16] = KEY_U,
+    [0x17] = KEY_I,
+    [0x18] = KEY_O,
+    [0x19] = KEY_P,
+    [0x1A] = KEY_LEFT_BRACKET,
+    [0x1B] = KEY_RIGHT_BRACKET,
+    [0x1C] = KEY_ENTER,
+    [0x1D] = KEY_LEFT_CONTROL,
+    [0x1E] = KEY_A,
+    [0x1F] = KEY_S,
+    [0x20] = KEY_D,
+    [0x21] = KEY_F,
+    [0x22] = KEY_G,
+    [0x23] = KEY_H,
+    [0x24] = KEY_J,
+    [0x25] = KEY_K,
+    [0x26] = KEY_L,
+    [0x27] = KEY_SEMICOLON,
+    [0x28] = KEY_APOSTROPHE,
+    [0x29] = KEY_GRAVE,
+    [0x2A] = KEY_LEFT_SHIFT,
+    [0x2B] = KEY_BACKSLASH,
+    [0x2C] = KEY_Z,
+    [0x2D] = KEY_X,
+    [0x2E] = KEY_C,
+    [0x2F] = KEY_V,
+    [0x30] = KEY_B,
+    [0x31] = KEY_N,
+    [0x32] = KEY_M,
+    [0x33] = KEY_COMMA,
+    [0x34] = KEY_PERIOD,
+    [0x35] = KEY_SLASH,
+    [0x36] = KEY_RIGHT_SHIFT,
+    [0x37] = KEY_KP_MULTIPLY,
+    [0x38] = KEY_LEFT_ALT,
+    [0x39] = KEY_SPACE,
+    [0x3A] = KEY_CAPS_LOCK,
+    [0x3B] = KEY_F1,
+    [0x3C] = KEY_F2,
+    [0x3D] = KEY_F3,
+    [0x3E] = KEY_F4,
+    [0x3F] = KEY_F5,
+    [0x40] = KEY_F6,
+    [0x41] = KEY_F7,
+    [0x42] = KEY_F8,
+    [0x43] = KEY_F9,
+    [0x44] = KEY_F10,
+    [0x45] = KEY_PAUSE,
+    [0x46] = KEY_SCROLL_LOCK,
+    [0x47] = KEY_KP_7,
+    [0x48] = KEY_KP_8,
+    [0x49] = KEY_KP_9,
+    [0x4A] = KEY_KP_SUBTRACT,
+    [0x4B] = KEY_KP_4,
+    [0x4C] = KEY_KP_5,
+    [0x4D] = KEY_KP_6,
+    [0x4E] = KEY_KP_ADD,
+    [0x4F] = KEY_KP_1,
+    [0x50] = KEY_KP_2,
+    [0x51] = KEY_KP_3,
+    [0x52] = KEY_KP_0,
+    [0x53] = KEY_KP_DECIMAL,
+    [0x57] = KEY_F11,
+    [0x58] = KEY_F12,
+    [0x59] = KEY_KP_EQUAL,
+
+    // Duplicate scancodes
+    [0x54] = KEY_PRINT_SCREEN,      // Alt+PrtSc sends the SysRq scancode
+};
+
+// Maps scancodes with extended-flag set to Raylib keys; lowest key is 0x1C
+static const unsigned short keyboardKeyFromExtendedScancode[] = {
+    [0x1C - EXTENDED_KEY_OFFSET] = KEY_KP_ENTER,
+    [0x1D - EXTENDED_KEY_OFFSET] = KEY_RIGHT_CONTROL,
+    [0x35 - EXTENDED_KEY_OFFSET] = KEY_KP_DIVIDE,
+    [0x37 - EXTENDED_KEY_OFFSET] = KEY_PRINT_SCREEN,
+    [0x38 - EXTENDED_KEY_OFFSET] = KEY_RIGHT_ALT,
+    [0x45 - EXTENDED_KEY_OFFSET] = KEY_NUM_LOCK,
+    [0x47 - EXTENDED_KEY_OFFSET] = KEY_HOME,
+    [0x48 - EXTENDED_KEY_OFFSET] = KEY_UP,
+    [0x49 - EXTENDED_KEY_OFFSET] = KEY_PAGE_UP,
+    [0x4B - EXTENDED_KEY_OFFSET] = KEY_LEFT,
+    [0x4D - EXTENDED_KEY_OFFSET] = KEY_RIGHT,
+    [0x4F - EXTENDED_KEY_OFFSET] = KEY_END,
+    [0x50 - EXTENDED_KEY_OFFSET] = KEY_DOWN,
+    [0x51 - EXTENDED_KEY_OFFSET] = KEY_PAGE_DOWN,
+    [0x52 - EXTENDED_KEY_OFFSET] = KEY_INSERT,
+    [0x53 - EXTENDED_KEY_OFFSET] = KEY_DELETE,
+    [0x5B - EXTENDED_KEY_OFFSET] = KEY_LEFT_SUPER,
+    [0x5C - EXTENDED_KEY_OFFSET] = KEY_RIGHT_SUPER,
+    [0x5D - EXTENDED_KEY_OFFSET] = KEY_KB_MENU,
+
+    // Duplicate scancodes
+    [0x46 - EXTENDED_KEY_OFFSET] = KEY_PAUSE,           // Ctrl+Pause sends the Break scancode
+    [0x36 - EXTENDED_KEY_OFFSET] = KEY_RIGHT_SHIFT,     // Some keyboards set the extended bit on Right Shift
+};
+
+// Key names in UTF-8 for the current keyboard layout
+static char keyNames[75][5];
 
 //----------------------------------------------------------------------------------
 // Module Internal Functions Declaration
@@ -240,6 +549,165 @@ static void AToWCopy(const char *ascii, wchar_t *outPtr, size_t outLen)
     if (size != outLen) TRACELOG(LOG_WARNING, "WIN32: Failed to convert %i UTF-8 chars to WCHAR, converted %i chars", outLen, size);
 }
 
+// Dynamically load Windows functions that may not be available on older versions
+static void LoadWin32FunctionPointers(void)
+{
+    HMODULE user32 = GetModuleHandleW(L"user32.dll");
+
+    pGetDpiForWindow = (GetDpiForWindowProc)GetProcAddress(user32, "GetDpiForWindow");
+    pAdjustWindowRectExForDpi = (AdjustWindowRectExForDpiProc)GetProcAddress(user32, "AdjustWindowRectExForDpi");
+    pSetProcessDpiAwarenessContext = (SetProcessDpiAwarenessContextProc)GetProcAddress(user32, "SetProcessDpiAwarenessContext");
+
+    pSetProcessDPIAware = (SetProcessDPIAwareProc)GetProcAddress(user32, "SetProcessDPIAware");
+    pGetThreadDpiAwarenessContext = (GetThreadDpiAwarenessContextProc)GetProcAddress(user32, "GetThreadDpiAwarenessContext");
+    pAreDpiAwarenessContextsEqual = (AreDpiAwarenessContextsEqualProc)GetProcAddress(user32, "AreDpiAwarenessContextsEqual");
+
+#ifdef WIN32_HAS_DISPLAY_CONFIG
+    pGetDisplayConfigBufferSizes = (GetDisplayConfigBufferSizesProc)GetProcAddress(user32, "GetDisplayConfigBufferSizes");
+    pQueryDisplayConfig = (QueryDisplayConfigProc)GetProcAddress(user32, "QueryDisplayConfig");
+    pDisplayConfigGetDeviceInfo = (DisplayConfigGetDeviceInfoProc)GetProcAddress(user32, "DisplayConfigGetDeviceInfo");
+#endif
+
+    // SetProcessDpiAwarenessContext (Windows 10 v1703) supersedes SetProcessDpiAwareness (Windows 8.1)
+    // We can avoid loading the shcore.dll if the newer DPI functions are available
+    if (pSetProcessDpiAwarenessContext == NULL)
+    {
+        shcore = LoadLibraryW(L"shcore.dll");
+        if (shcore != NULL)
+        {
+            pSetProcessDpiAwareness = (SetProcessDpiAwarenessProc)GetProcAddress(shcore, "SetProcessDpiAwareness");
+            pGetDpiForMonitor = (GetDpiForMonitorProc)GetProcAddress(shcore, "GetDpiForMonitor");
+        }
+    }
+
+    // Load the newest version of XInput that's available
+    const LPCWSTR xinputDllNames[] =
+    {
+        L"xinput1_4.dll",
+        L"xinput1_3.dll",
+        L"xinput9_1_0.dll",
+        L"xinput1_2.dll",
+        L"xinput1_1.dll"
+    };
+    int xinputDLLNameCount = sizeof(xinputDllNames)/sizeof(xinputDllNames[0]);
+    for (int i = 0; i < xinputDLLNameCount; i++)
+    {
+        xinput = LoadLibraryW(xinputDllNames[i]);
+        if (xinput != NULL)
+        {
+            // Attempt to get undocumented XInputGetStateEx. This allows the win32 backend to read the center Xbox guide button
+            pXInputGetState = (XInputGetStateProc)GetProcAddress(xinput, (LPCSTR)100);
+            if (pXInputGetState == NULL) pXInputGetState = (XInputGetStateProc)GetProcAddress(xinput, "XInputGetState");
+
+            pXInputSetState = (XInputSetStateProc)GetProcAddress(xinput, "XInputSetState");
+            pXInputGetCapabilities = (XInputGetCapabilitiesProc)GetProcAddress(xinput, "XInputGetCapabilities");
+            break;
+        }
+    }
+}
+
+static int GetMonitorIndexFromHWND(HWND hwnd)
+{
+    HMONITOR handle = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    int result = 0;
+
+    for (int i = 0; i < platform.monitorCount; i++)
+    {
+        if (platform.monitors[i].handle == handle)
+        {
+            result = i;
+            break;
+        }
+    }
+
+    return result;
+}
+
+// GetDpiForWindow with a fallback for older versions of Windows
+static UINT GetDpiForWindowCompat(HWND hwnd)
+{
+    UINT result = 0;
+
+    if (pGetDpiForWindow != NULL)
+    {
+        // This API requires Windows 10 v1607 or newer
+        // Returns 0 on failure
+        result = pGetDpiForWindow(hwnd);
+    }
+    else if (pGetDpiForMonitor != NULL)
+    {
+        // Windows 8.1 and early versions of Windows 10
+        // Get the DPI based on which monitor the window is on
+        HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        UINT dpiX = 0;
+        UINT dpiY = 0;
+        HRESULT hr = pGetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &dpiX, &dpiY);
+        if (hr == S_OK) result = dpiX;
+    }
+
+    if (result == 0)
+    {
+        // If running on older versions of Windows or if the modern API calls fail: fallback to system-wide DPI
+        // We can call GetDC without a corresponding ReleaseDC because the window was created with CS_OWNDC
+        result = GetDeviceCaps(GetDC(hwnd), LOGPIXELSX);
+    }
+
+    return result;
+}
+
+// AdjustWindowRectExForDpi with a fallback for older versions of Windows
+static BOOL AdjustWindowRectExForDpiCompat(LPRECT lpRect, DWORD dwStyle, BOOL bMenu, DWORD dwExStyle, UINT dpi)
+{
+    BOOL result = FALSE;
+    if ((pAdjustWindowRectExForDpi != NULL) && platform.perMonitorDPIAwareV2)
+    {
+        result = pAdjustWindowRectExForDpi(lpRect, dwStyle, bMenu, dwExStyle, dpi);
+    }
+    else
+    {
+        result = AdjustWindowRectEx(lpRect, dwStyle, bMenu, dwExStyle);
+    }
+    return result;
+}
+
+// Set process to highest level of dpi awareness on this version of Windows
+// DPI awareness can only be set once. This function will fail on subsequent calls (which is harmless)
+// Windows 10 v1703+  - per-monitor awareness v2
+// Windows 8.1/10     - per-monitor awareness v1
+// Windows Vista/7/8  - system-aware
+// Windows XP         - No DPI awareness
+static void SetProcessDpiAwareCompat(void)
+{
+    if (pSetProcessDpiAwarenessContext != NULL)
+    {
+        // Windows 10 v1703+
+        BOOL succeeded = pSetProcessDpiAwarenessContext((HANDLE)DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+
+        if (!succeeded)
+        {
+            // If monitor aware v2 is not available, try v1
+            pSetProcessDpiAwarenessContext((HANDLE)DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE);
+        }
+    }
+    else if (pSetProcessDpiAwareness != NULL)
+    {
+        // Windows 8.1+
+        pSetProcessDpiAwareness(PROCESS_PER_MONITOR_DPI_AWARE);
+    }
+    else if (pSetProcessDPIAware != NULL)
+    {
+        // Windows Vista+
+        pSetProcessDPIAware();
+    }
+
+    platform.perMonitorDPIAwareV2 = false;
+    if ((pGetThreadDpiAwarenessContext != NULL) && (pAreDpiAwarenessContextsEqual != NULL))
+    {
+        // There are subtle differences between per-monitor v1 and v2
+        platform.perMonitorDPIAwareV2 = pAreDpiAwarenessContextsEqual(pGetThreadDpiAwarenessContext(), (HANDLE)DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+}
+
 static bool DecoratedFromStyle(DWORD style)
 {
     if (style & STYLE_FLAGS_UNDECORATED_ON)
@@ -249,7 +717,10 @@ static bool DecoratedFromStyle(DWORD style)
     }
 
     DWORD masked = (style & STYLE_FLAGS_UNDECORATED_OFF);
-    if (STYLE_FLAGS_UNDECORATED_OFF != masked) TRACELOG(LOG_ERROR, "WIN32: FLAGS: Style 0x%x is missing flags 0x%x", masked, masked ^ STYLE_FLAGS_UNDECORATED_OFF);
+    if (STYLE_FLAGS_UNDECORATED_OFF != masked)
+    {
+        TRACELOG(LOG_ERROR, "WIN32: FLAGS: Style 0x%x is missing flags 0x%x", masked, masked ^ STYLE_FLAGS_UNDECORATED_OFF);
+    }
 
     return true; // Decorated
 }
@@ -333,7 +804,7 @@ static SIZE CalcWindowSize(UINT dpi, SIZE clientSize, DWORD style)
 {
     RECT rect = { 0, 0, clientSize.cx, clientSize.cy };
 
-    int result = AdjustWindowRectExForDpi(&rect, style, 0, WINDOW_STYLE_EX, dpi);
+    int result = AdjustWindowRectExForDpiCompat(&rect, style, 0, WINDOW_STYLE_EX, dpi);
     if (result == 0) TRACELOG(LOG_ERROR, "WIN32: Failed to adjust window rect [ERROR: %lu]", GetLastError());
 
     return (SIZE){ rect.right - rect.left, rect.bottom - rect.top };
@@ -379,12 +850,12 @@ static bool UpdateWindowSize(int mode, HWND hwnd, int width, int height, unsigne
     }
 
     // Get size in pixels from points, considering high-dpi
-    UINT dpi = GetDpiForWindow(hwnd);
+    UINT dpi = GetDpiForWindowCompat(hwnd);
     float dpiScale = ((float)dpi)/96.0f;
     bool dpiScaling = flags & FLAG_WINDOW_HIGHDPI;
     SIZE desiredSize = {
-        .cx = dpiScaling? (int)((float)width*dpiScale) : width,
-        .cy = dpiScaling? (int)((float)height*dpiScale) : height
+        .cx = dpiScaling? (int)roundf((float)width*dpiScale) : width,
+        .cy = dpiScaling? (int)roundf((float)height*dpiScale) : height
     };
 
     // Get client size (framebuffer inside the window)
@@ -393,7 +864,7 @@ static bool UpdateWindowSize(int mode, HWND hwnd, int width, int height, unsigne
     SIZE clientSize = { rect.right, rect.bottom };
 
     // If client size is alread desired size, no need to update
-    if ((clientSize.cx == desiredSize.cx) || (clientSize.cy == desiredSize.cy)) return false;
+    if ((clientSize.cx == desiredSize.cx) && (clientSize.cy == desiredSize.cy)) return false;
 
     TRACELOG(LOG_INFO, "WIN32: Restoring client size from [%dx%d] to [%dx%d] (dpi:%lu dpiScaling:%d app:%ix%i)",
         clientSize.cx, clientSize.cy, desiredSize.cx, desiredSize.cy, dpi, dpiScaling, width, height);
@@ -429,33 +900,6 @@ static bool UpdateWindowSize(int mode, HWND hwnd, int width, int height, unsigne
     return true;
 }
 
-// Check if running in Windows 10 version 1703 (Creators Update)
-static BOOL IsWindows10Version1703OrGreaterWin32(void)
-{
-    HMODULE ntdll = LoadLibraryW(L"ntdll.dll");
-
-    DWORD (*Verify)(RTL_OSVERSIONINFOEXW*, ULONG, ULONGLONG) =
-        (DWORD (*)(RTL_OSVERSIONINFOEXW*, ULONG, ULONGLONG))GetProcAddress(ntdll, "RtlVerifyVersionInfo");
-    if (!Verify)
-    {
-        TRACELOG(LOG_ERROR, "WIN32: Failed to verify Windows version [ERROR: %lu]", GetLastError());
-        return 0;
-    }
-
-    RTL_OSVERSIONINFOEXW osvi = { 0 };
-    osvi.dwOSVersionInfoSize = sizeof(OSVERSIONINFOEX);
-    osvi.dwMajorVersion = 10;
-    osvi.dwMinorVersion = 0;
-    osvi.dwBuildNumber = 15063;  // Build 15063 corresponds to Windows 10 version 1703 (Creators Update)
-
-    DWORDLONG cond = 0;
-    VER_SET_CONDITION(cond, VER_MAJORVERSION, VER_GREATER_EQUAL);
-    VER_SET_CONDITION(cond, VER_MINORVERSION, VER_GREATER_EQUAL);
-    VER_SET_CONDITION(cond, VER_BUILDNUMBER, VER_GREATER_EQUAL);
-
-    return 0 == (*Verify)(&osvi, VER_MAJORVERSION | VER_MINORVERSION | VER_BUILDNUMBER, cond);
-}
-
 // Get OpenGL function pointers
 static void *WglGetProcAddress(const char *procname)
 {
@@ -478,190 +922,6 @@ static void *WglGetProcAddress(const char *procname)
     }
 
     return proc;
-}
-
-// Get key from wparam (mapping)
-static KeyboardKey GetKeyFromWparam(WPARAM wparam)
-{
-    switch (wparam)
-    {
-        /* case VK_LBUTTON: return KEY_; */
-        /* case VK_RBUTTON: return KEY_; */
-        /* case VK_CANCEL: return KEY_; */
-        /* case VK_MBUTTON: return KEY_; */
-        /* case VK_XBUTTON1: return KEY_; */
-        /* case VK_XBUTTON2: return KEY_; */
-        /* case VK_BACK: return KEY_; */
-        /* case VK_TAB: return KEY_; */
-        /* case VK_CLEAR: return KEY_; */
-        case VK_RETURN: return KEY_ENTER;
-        /* case VK_SHIFT: return KEY_; */
-        /* case VK_CONTROL: return KEY_; */
-        /* case VK_MENU: return KEY_; */
-        /* case VK_PAUSE: return KEY_; */
-        /* case VK_CAPITAL: return KEY_; */
-        /* case VK_KANA: return KEY_; */
-        /* case VK_HANGUL: return KEY_; */
-        /* case VK_IME_ON: return KEY_; */
-        /* case VK_JUNJA: return KEY_; */
-        /* case VK_FINAL: return KEY_; */
-        /* case VK_HANJA: return KEY_; */
-        /* case VK_KANJI: return KEY_; */
-        /* case VK_IME_OFF: return KEY_; */
-        case VK_ESCAPE: return KEY_ESCAPE;
-        /* case VK_CONVERT: return KEY_; */
-        /* case VK_NONCONVERT: return KEY_; */
-        /* case VK_ACCEPT: return KEY_; */
-        /* case VK_MODECHANGE: return KEY_; */
-        case VK_SPACE: return KEY_SPACE;
-        /* case VK_PRIOR: return KEY_; */
-        /* case VK_NEXT: return KEY_; */
-        /* case VK_END: return KEY_; */
-        /* case VK_HOME: return KEY_; */
-        case VK_LEFT: return KEY_LEFT;
-        case VK_UP: return KEY_UP;
-        case VK_RIGHT: return KEY_RIGHT;
-        case VK_DOWN: return KEY_DOWN;
-        /* case VK_SELECT: return KEY_; */
-        /* case VK_PRINT: return KEY_; */
-        /* case VK_EXECUTE: return KEY_; */
-        /* case VK_SNAPSHOT: return KEY_; */
-        /* case VK_INSERT: return KEY_; */
-        /* case VK_DELETE: return KEY_; */
-        /* case VK_HELP: return KEY_; */
-        case '0': return KEY_ZERO;
-        case '1': return KEY_ONE;
-        case '2': return KEY_TWO;
-        case '3': return KEY_THREE;
-        case '4': return KEY_FOUR;
-        case '5': return KEY_FIVE;
-        case '6': return KEY_SIX;
-        case '7': return KEY_SEVEN;
-        case '8': return KEY_EIGHT;
-        case '9': return KEY_NINE;
-        /* case 0x3A-40: return KEY_; */
-        case 'A': return KEY_A;
-        case 'B': return KEY_B;
-        case 'C': return KEY_C;
-        case 'D': return KEY_D;
-        case 'E': return KEY_E;
-        case 'F': return KEY_F;
-        case 'G': return KEY_G;
-        case 'H': return KEY_H;
-        case 'I': return KEY_I;
-        case 'J': return KEY_J;
-        case 'K': return KEY_K;
-        case 'L': return KEY_L;
-        case 'M': return KEY_M;
-        case 'N': return KEY_N;
-        case 'O': return KEY_O;
-        case 'P': return KEY_P;
-        case 'Q': return KEY_Q;
-        case 'R': return KEY_R;
-        case 'S': return KEY_S;
-        case 'T': return KEY_T;
-        case 'U': return KEY_U;
-        case 'V': return KEY_V;
-        case 'W': return KEY_W;
-        case 'X': return KEY_X;
-        case 'Y': return KEY_Y;
-        case 'Z': return KEY_Z;
-        //case VK_LWIN: return KEY_;
-        //case VK_RWIN: return KEY_;
-        //case VK_APPS: return KEY_;
-        //case VK_SLEEP: return KEY_;
-        //case VK_NUMPAD0: return KEY_;
-        //case VK_NUMPAD1: return KEY_;
-        //case VK_NUMPAD2: return KEY_;
-        //case VK_NUMPAD3: return KEY_;
-        //case VK_NUMPAD4: return KEY_;
-        //case VK_NUMPAD5: return KEY_;
-        //case VK_NUMPAD6: return KEY_;
-        //case VK_NUMPAD7: return KEY_;
-        //case VK_NUMPAD8: return KEY_;
-        //case VK_NUMPAD9: return KEY_;
-        //case VK_MULTIPLY: return KEY_;
-        //case VK_ADD: return KEY_;
-        //case VK_SEPARATOR: return KEY_;
-        //case VK_SUBTRACT: return KEY_;
-        //case VK_DECIMAL: return KEY_;
-        //case VK_DIVIDE: return KEY_;
-        //case VK_F1: return KEY_;
-        //case VK_F2: return KEY_;
-        //case VK_F3: return KEY_;
-        //case VK_F4: return KEY_;
-        //case VK_F5: return KEY_;
-        //case VK_F6: return KEY_;
-        //case VK_F7: return KEY_;
-        //case VK_F8: return KEY_;
-        //case VK_F9: return KEY_;
-        //case VK_F10: return KEY_;
-        //case VK_F11: return KEY_;
-        //case VK_F12: return KEY_;
-        //case VK_F13: return KEY_;
-        //case VK_F14: return KEY_;
-        //case VK_F15: return KEY_;
-        //case VK_F16: return KEY_;
-        //case VK_F17: return KEY_;
-        //case VK_F18: return KEY_;
-        //case VK_F19: return KEY_;
-        //case VK_F20: return KEY_;
-        //case VK_F21: return KEY_;
-        //case VK_F22: return KEY_;
-        //case VK_F23: return KEY_;
-        //case VK_F24: return KEY_;
-        //case VK_NUMLOCK: return KEY_;
-        //case VK_SCROLL: return KEY_;
-        //case VK_LSHIFT: return KEY_;
-        //case VK_RSHIFT: return KEY_;
-        //case VK_LCONTROL: return KEY_;
-        //case VK_RCONTROL: return KEY_;
-        //case VK_LMENU: return KEY_;
-        //case VK_RMENU: return KEY_;
-        //case VK_BROWSER_BACK: return KEY_;
-        //case VK_BROWSER_FORWARD: return KEY_;
-        //case VK_BROWSER_REFRESH: return KEY_;
-        //case VK_BROWSER_STOP: return KEY_;
-        //case VK_BROWSER_SEARCH: return KEY_;
-        //case VK_BROWSER_FAVORITES: return KEY_;
-        //case VK_BROWSER_HOME: return KEY_;
-        //case VK_VOLUME_MUTE: return KEY_;
-        //case VK_VOLUME_DOWN: return KEY_;
-        //case VK_VOLUME_UP: return KEY_;
-        //case VK_MEDIA_NEXT_TRACK: return KEY_;
-        //case VK_MEDIA_PREV_TRACK: return KEY_;
-        //case VK_MEDIA_STOP: return KEY_;
-        //case VK_MEDIA_PLAY_PAUSE: return KEY_;
-        //case VK_LAUNCH_MAIL: return KEY_;
-        //case VK_LAUNCH_MEDIA_SELECT: return KEY_;
-        //case VK_LAUNCH_APP1: return KEY_;
-        //case VK_LAUNCH_APP2: return KEY_;
-        //case VK_OEM_1: return KEY_;
-        //case VK_OEM_PLUS: return KEY_;
-        //case VK_OEM_COMMA: return KEY_;
-        //case VK_OEM_MINUS: return KEY_;
-        //case VK_OEM_PERIOD: return KEY_;
-        //case VK_OEM_2: return KEY_;
-        //case VK_OEM_3: return KEY_;
-        //case VK_OEM_4: return KEY_;
-        //case VK_OEM_5: return KEY_;
-        //case VK_OEM_6: return KEY_;
-        //case VK_OEM_7: return KEY_;
-        //case VK_OEM_8: return KEY_;
-        //case VK_OEM_102: return KEY_;
-        //case VK_PROCESSKEY: return KEY_;
-        //case VK_PACKET: return KEY_;
-        //case VK_ATTN: return KEY_;
-        //case VK_CRSEL: return KEY_;
-        //case VK_EXSEL: return KEY_;
-        //case VK_EREOF: return KEY_;
-        //case VK_PLAY: return KEY_;
-        //case VK_ZOOM: return KEY_;
-        //case VK_NONAME: return KEY_;
-        //case VK_PA1: return KEY_;
-        //case VK_OEM_CLEAR: return KEY_;
-        default: return KEY_NULL;
-    }
 }
 
 // Get cursor name
@@ -688,35 +948,116 @@ static LPCWSTR GetCursorName(int cursor)
     return name;
 }
 
-// Count monitors process
-// NOTE: Required by GetMonitorCount()
-static BOOL CALLBACK CountMonitorsProc(HMONITOR handle, HDC hdc, LPRECT rect, LPARAM lparam)
+// Check if mouse cursor is inside the window client area
+static bool IsCursorInClientArea(void)
 {
-    int *count = (int *)lparam;
-    *count += 1;
+    POINT cursorPosition = { 0 };
+    if (!GetCursorPos(&cursorPosition)) return false;
+    if (WindowFromPoint(cursorPosition) != platform.hwnd) return false;
 
-    // Always return TRUE to continue the loop, otherwise, the caller
-    // can't distinguish between stopping the loop and an error
-    return TRUE;
+    RECT area = { 0 };
+    if (!GetClientRect(platform.hwnd, &area)) return false;
+
+    POINT origin = { 0 };
+    if (!ClientToScreen(platform.hwnd, &origin)) return false;
+    OffsetRect(&area, origin.x, origin.y);
+
+    return (PtInRect(&area, cursorPosition) != 0);
 }
 
-// Find monitor process
-// NOTE: Required by GetCurrentMonitor()
-static BOOL CALLBACK FindMonitorProc(HMONITOR handle, HDC hdc, LPRECT rect, LPARAM lparam)
+// Delete platform.smallIcon and platform.largeIcon
+static void DeletePlatformIconHandles(void)
 {
-    MonitorInfo *monitor = (MonitorInfo *)lparam;
+    HICON smallIcon = platform.smallIcon;
+    HICON largeIcon = platform.largeIcon;
 
-    if (handle == monitor->needle)
+    if (smallIcon != NULL) DestroyIcon(smallIcon);
+
+    // Only delete largeIcon if it's not pointing to the same underlying resource as smallIcon
+    if ((largeIcon != NULL) && (largeIcon != smallIcon)) DestroyIcon(largeIcon);
+
+    platform.smallIcon = NULL;
+    platform.largeIcon = NULL;
+}
+
+// Delete existing icons and replace them with the standard window/taskbar icons
+static void ResetToDefaultWindowsIcons(void)
+{
+    HICON smallIcon = (HICON)GetClassLongPtrW(platform.hwnd, GCLP_HICONSM);
+    HICON largeIcon = (HICON)GetClassLongPtrW(platform.hwnd, GCLP_HICON);
+
+    SendMessage(platform.hwnd, WM_SETICON, ICON_SMALL, (LPARAM)smallIcon);
+    SendMessage(platform.hwnd, WM_SETICON, ICON_BIG, (LPARAM)largeIcon);
+
+    // The built-in Windows icons shouldn't be deleted, so there's no need to store a reference to them
+    // Just delete the previous icons and exit
+    DeletePlatformIconHandles();
+}
+
+// Convert Image to Win32 HICON (must be RGBA)
+static HICON ConvertImageToWindowsIcon(Image image)
+{
+    if (image.format != PIXELFORMAT_UNCOMPRESSED_R8G8B8A8)
     {
-        monitor->matchIndex = monitor->index;
-        monitor->rect = *rect;
+        TRACELOG(LOG_WARNING, "WIN32: Window icon image must be in R8G8B8A8 pixel format");
+        return NULL;
     }
 
-    monitor->index += 1;
+    HDC hdc = GetDC(platform.hwnd);
 
-    // Always return TRUE to continue the loop, otherwise, the caller
-    // can't distinguish between stopping the loop and an error
-    return TRUE;
+    // Create 32-bit BGRA DIB for color
+    BITMAPV5HEADER bi = { 0 };
+    ZeroMemory(&bi, sizeof(bi));
+    bi.bV5Size = sizeof(bi);
+    bi.bV5Width = image.width;
+    bi.bV5Height = -image.height; // Negative = top-down bitmap
+    bi.bV5Planes = 1;
+    bi.bV5BitCount = 32;
+    bi.bV5Compression = BI_BITFIELDS;
+    bi.bV5RedMask = 0x00FF0000;
+    bi.bV5GreenMask = 0x0000FF00;
+    bi.bV5BlueMask = 0x000000FF;
+    bi.bV5AlphaMask = 0xFF000000;
+
+    unsigned char *targetBits = NULL;
+    HBITMAP hColorBitmap = CreateDIBSection(hdc, (BITMAPINFO *)&bi, DIB_RGB_COLORS, (void **)&targetBits, NULL, 0);
+    if (!hColorBitmap)
+    {
+        ReleaseDC(platform.hwnd, hdc);
+        return NULL;
+    }
+
+    // Copy RGBA > BGRA (Win32 expects BGRA)
+    for (int y = 0; y < image.height; y++)
+    {
+        for (int x = 0; x < image.width; x++)
+        {
+            int i = (y*image.width + x)*4;
+            targetBits[i + 0] = ((unsigned char *)image.data)[i + 2]; // B
+            targetBits[i + 1] = ((unsigned char *)image.data)[i + 1]; // G
+            targetBits[i + 2] = ((unsigned char *)image.data)[i + 0]; // R
+            targetBits[i + 3] = ((unsigned char *)image.data)[i + 3]; // A
+        }
+    }
+
+    // Create mask bitmap (1-bit, all opaque)
+    HBITMAP hMaskBitmap = CreateBitmap(image.width, image.height, 1, 1, NULL);
+
+    // Build icon info
+    ICONINFO ii = { 0 };
+    ZeroMemory(&ii, sizeof(ii));
+    ii.fIcon = TRUE;
+    ii.hbmMask = hMaskBitmap;
+    ii.hbmColor = hColorBitmap;
+
+    HICON result = CreateIconIndirect(&ii);
+
+    // Clean up GDI bitmaps (icon keeps copies internally)
+    DeleteObject(hColorBitmap);
+    DeleteObject(hMaskBitmap);
+    ReleaseDC(platform.hwnd, hdc);
+
+    return result;
 }
 
 // Get style changed required operations flags
@@ -781,8 +1122,8 @@ static bool AdoptWindowResize(unsigned flags)
 //----------------------------------------------------------------------------------
 // Module Internal Functions Declaration
 //----------------------------------------------------------------------------------
-int InitPlatform(void);             // Initialize platform (graphics, inputs and more)
-void ClosePlatform(void);           // Close platform
+int InitPlatform(void);         // Initialize platform (graphics, inputs and more)
+void ClosePlatform(void);       // Close platform
 
 // Win32 process messages management function
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
@@ -791,10 +1132,14 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
 static void HandleKey(WPARAM wparam, LPARAM lparam, char state);
 static void HandleMouseButton(int button, char state);
 static void HandleRawInput(LPARAM lparam);
+static void DetectGamepads(void);
+static void UpdateWindowsKeyNames(void);
+static int KeySlot(int key);
+static void UpdateKeyName(int key, int scancode);
 static void HandleWindowResize(HWND hwnd, int *width, int *height);
 
 static void UpdateWindowStyle(HWND hwnd, unsigned desiredFlags);
-static unsigned SanitizeFlags(int mode, unsigned flags);
+static unsigned SanitizeFlags(unsigned flags);
 static void UpdateFlags(HWND hwnd, unsigned desiredFlags, int width, int height); // Update window flags
 
 // Check if OpenGL extension is available
@@ -851,88 +1196,102 @@ void RestoreWindow(void)
 // Set window configuration state using flags
 void SetWindowState(unsigned int flags)
 {
-    platform.desiredFlags = SanitizeFlags(1 /*SANITIZE_FLAGS_NORMAL*/, CORE.Window.flags | flags);
+    if (flags & FLAG_MSAA_4X_HINT) TRACELOG(LOG_WARNING, "WINDOW: MSAA can only be configured before window initialization");
+    if (flags & FLAG_WINDOW_HIGHDPI) TRACELOG(LOG_WARNING, "WINDOW: High DPI can only be configured before window initialization");
+
+    platform.desiredFlags = SanitizeFlags(CORE.Window.flags | flags);
     UpdateFlags(platform.hwnd, platform.desiredFlags, platform.appScreenWidth, platform.appScreenHeight);
 }
 
 // Clear window configuration state flags
 void ClearWindowState(unsigned int flags)
 {
-    platform.desiredFlags = SanitizeFlags(1 /*SANITIZE_FLAGS_NORMAL*/, CORE.Window.flags & ~flags);
+    if (flags & FLAG_MSAA_4X_HINT) TRACELOG(LOG_WARNING, "WINDOW: MSAA can only be configured before window initialization");
+    if (flags & FLAG_WINDOW_HIGHDPI) TRACELOG(LOG_WARNING, "WINDOW: High DPI can only be configured before window initialization");
+
+    platform.desiredFlags = SanitizeFlags(CORE.Window.flags & ~flags);
     UpdateFlags(platform.hwnd, platform.desiredFlags, platform.appScreenWidth, platform.appScreenHeight);
 }
 
 // Set icon for window
 void SetWindowIcon(Image image)
 {
-    if (!platform.hwnd || (image.data == NULL) || (image.width <= 0) || (image.height <= 0)) return;
+    if (!platform.hwnd) return;
 
-    HDC hdc = GetDC(platform.hwnd);
-
-    // Create 32-bit BGRA DIB for color
-    BITMAPV5HEADER bi = { 0 };
-    ZeroMemory(&bi, sizeof(bi));
-    bi.bV5Size = sizeof(bi);
-    bi.bV5Width = image.width;
-    bi.bV5Height = -image.height; // Negative = top-down bitmap
-    bi.bV5Planes = 1;
-    bi.bV5BitCount = 32;
-    bi.bV5Compression = BI_BITFIELDS;
-    bi.bV5RedMask = 0x00FF0000;
-    bi.bV5GreenMask = 0x0000FF00;
-    bi.bV5BlueMask = 0x000000FF;
-    bi.bV5AlphaMask = 0xFF000000;
-
-    unsigned char *targetBits = NULL;
-    HBITMAP hColorBitmap = CreateDIBSection(hdc, (BITMAPINFO *)&bi, DIB_RGB_COLORS, (void **)&targetBits, NULL, 0);
-    if (!hColorBitmap)
+    if ((image.data == NULL) || (image.width <= 0) || (image.height <= 0))
     {
-        ReleaseDC(platform.hwnd, hdc);
+        ResetToDefaultWindowsIcons();
         return;
     }
 
-    // Copy RGBA > BGRA (Win32 expects BGRA)
-    for (int y = 0; y < image.height; y++)
-    {
-        for (int x = 0; x < image.width; x++)
-        {
-            int i = (y*image.width + x)*4;
-            targetBits[i + 0] = ((unsigned char *)image.data)[i + 2]; // B
-            targetBits[i + 1] = ((unsigned char *)image.data)[i + 1]; // G
-            targetBits[i + 2] = ((unsigned char *)image.data)[i + 0]; // R
-            targetBits[i + 3] = ((unsigned char *)image.data)[i + 3]; // A
-        }
-    }
-
-    // Create mask bitmap (1-bit, all opaque)
-    HBITMAP hMaskBitmap = CreateBitmap(image.width, image.height, 1, 1, NULL);
-
-    // Build icon info
-    ICONINFO ii = { 0 };
-    ZeroMemory(&ii, sizeof(ii));
-    ii.fIcon = TRUE;
-    ii.hbmMask = hMaskBitmap;
-    ii.hbmColor = hColorBitmap;
-
-    HICON hIcon = CreateIconIndirect(&ii);
-
-    // Clean up GDI bitmaps (icon keeps copies internally)
-    DeleteObject(hColorBitmap);
-    DeleteObject(hMaskBitmap);
-    ReleaseDC(platform.hwnd, hdc);
-
+    HICON hIcon = ConvertImageToWindowsIcon(image);
     if (hIcon)
     {
-        // Set both large and small icons
-        SendMessage(platform.hwnd, WM_SETICON, ICON_BIG, (LPARAM)hIcon);
         SendMessage(platform.hwnd, WM_SETICON, ICON_SMALL, (LPARAM)hIcon);
+        SendMessage(platform.hwnd, WM_SETICON, ICON_BIG, (LPARAM)hIcon);
+        DeletePlatformIconHandles();
+        platform.smallIcon = hIcon;
+        platform.largeIcon = hIcon;
     }
 }
 
-// Set icon for window
+// Set icon for window (multiple sizes)
 void SetWindowIcons(Image *images, int count)
 {
-    // TODO: Implement SetWindowIcons()
+    if ((images == NULL) || (count <= 0))
+    {
+        ResetToDefaultWindowsIcons();
+        return;
+    }
+
+    // Large icon has a resolution of (SM_CXICON*SM_CXICON) pixels
+    int largeIconRenderSize = GetSystemMetrics(SM_CXICON);
+
+    // Attempt to find a best match for the large icon based on each image's width
+    int bestLargeIconIndex = -1;
+    int bestLargeIconSizeDifference = INT_MAX;
+    for (int i = 0; i < count; i++)
+    {
+        Image img = images[i];
+        int difference = abs(img.width - largeIconRenderSize);
+        if ((img.data != NULL) && (img.format == PIXELFORMAT_UNCOMPRESSED_R8G8B8A8) && (difference < bestLargeIconSizeDifference))
+        {
+            bestLargeIconIndex = i;
+            bestLargeIconSizeDifference = difference;
+        }
+    }
+
+    // Small icon has a resolution of (SM_CYSMICON*SM_CYSMICON) pixels
+    int smallIconRenderSize = GetSystemMetrics(SM_CYSMICON);
+
+    // Attempt to find a best match for the small icon based on each image's width
+    int bestSmallIconIndex = -1;
+    int bestSmallIconSizeDifference = INT_MAX;
+    for (int i = 0; i < count; i++)
+    {
+        Image img = images[i];
+        int difference = abs(img.width - smallIconRenderSize);
+        if ((img.data != NULL) && (img.format == PIXELFORMAT_UNCOMPRESSED_R8G8B8A8) && (difference < bestSmallIconSizeDifference))
+        {
+            bestSmallIconIndex = i;
+            bestSmallIconSizeDifference = difference;
+        }
+    }
+
+    if ((bestSmallIconIndex != -1) && (bestLargeIconIndex != -1))
+    {
+        HICON smallIcon = ConvertImageToWindowsIcon(images[bestSmallIconIndex]);
+        HICON largeIcon = ConvertImageToWindowsIcon(images[bestLargeIconIndex]);
+
+        SendMessage(platform.hwnd, WM_SETICON, ICON_SMALL, (LPARAM)smallIcon);
+        SendMessage(platform.hwnd, WM_SETICON, ICON_BIG, (LPARAM)largeIcon);
+
+        DeletePlatformIconHandles();
+
+        platform.smallIcon = smallIcon;
+        platform.largeIcon = largeIcon;
+    }
+    else TRACELOG(LOG_WARNING, "WIN32: All icons passed to SetWindowIcons were invalid");
 }
 
 void SetWindowTitle(const char *title)
@@ -951,22 +1310,55 @@ void SetWindowPosition(int x, int y)
 {
     if (platform.hwnd != NULL)
     {
-        RECT rect = { 0 };
-        if (GetWindowRect(platform.hwnd, &rect))
-        {
-            int width = rect.right - rect.left;
-            int height = rect.bottom - rect.top;
-
-            // Move the window to the new position (keeping size and z-order)
-            SetWindowPos(platform.hwnd, NULL, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
-        }
+        RECT rect = { x, y, x, y };
+        AdjustWindowRectExForDpiCompat(&rect, MakeWindowStyle(CORE.Window.flags), FALSE, WINDOW_STYLE_EX, GetDpiForWindowCompat(platform.hwnd));
+        SetWindowPos(platform.hwnd, NULL, rect.left, rect.top, 0, 0, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE);
     }
 }
 
-// Set monitor for the current window
+// Place window on a given monitor
 void SetWindowMonitor(int monitor)
 {
-    TRACELOG(LOG_WARNING, "SetWindowMonitor not implemented");
+    if ((monitor >= 0) && (monitor < platform.monitorCount))
+    {
+        MONITORINFO info = { 0 };
+        info.cbSize = sizeof(info);
+
+        HMONITOR monitorHandle = platform.monitors[monitor].handle;
+        if (GetMonitorInfoW(monitorHandle, &info))
+        {
+            RECT windowRect = { 0 };
+            GetWindowRect(platform.hwnd, &windowRect);
+            int windowWidth = windowRect.right - windowRect.left;
+            int windowHeight = windowRect.bottom - windowRect.top;
+
+            RECT rcWork = info.rcWork;
+            int x = rcWork.left + ((rcWork.right - rcWork.left) - windowWidth)/2;
+            int y = rcWork.top + ((rcWork.bottom - rcWork.top) - windowHeight)/2;
+
+            // Keep title bar on-screen if window is larger than the target monitor's work area
+            if (x < rcWork.left) x = rcWork.left;
+            if (y < rcWork.top) y = rcWork.top;
+
+            SetWindowPos(platform.hwnd, NULL, x, y, 0, 0, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE);
+
+            GetWindowRect(platform.hwnd, &windowRect);
+            int newWidth = windowRect.right - windowRect.left;
+            int newHeight = windowRect.bottom - windowRect.top;
+
+            // The window size can change due to the WM_DPICHANGED event. The window has to be re-centered if this happens
+            if ((newWidth != windowWidth) || (newHeight != windowHeight))
+            {
+                x = rcWork.left + ((rcWork.right - rcWork.left) - newWidth)/2;
+                y = rcWork.top + ((rcWork.bottom - rcWork.top) - newHeight)/2;
+                if (x < rcWork.left) x = rcWork.left;
+                if (y < rcWork.top) y = rcWork.top;
+                SetWindowPos(platform.hwnd, NULL, x, y, 0, 0, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE);
+            }
+        }
+        else TRACELOG(LOG_WARNING, "WIN32: Failed to get monitor info [ERROR: %lu]", GetLastError());
+    }
+    else TRACELOG(LOG_WARNING, "WIN32: Failed to find monitor with index %d", monitor);
 }
 
 // Set window minimum dimensions (FLAG_WINDOW_RESIZABLE)
@@ -1017,7 +1409,11 @@ void SetWindowOpacity(float opacity)
 // Set window focused
 void SetWindowFocused(void)
 {
-    TRACELOG(LOG_WARNING, "SetWindowFocused not implemented");
+    BringWindowToTop(platform.hwnd);
+    SetForegroundWindow(platform.hwnd);
+    SetFocus(platform.hwnd);
+
+    if (GetForegroundWindow() != platform.hwnd) TRACELOG(LOG_WARNING, "WIN32: WINDOW: Failed to set window focus");
 }
 
 // Get native window handle
@@ -1026,107 +1422,435 @@ void *GetWindowHandle(void)
     return (void *)platform.hwnd;
 }
 
+#ifdef WIN32_HAS_DISPLAY_CONFIG
+typedef struct
+{
+    DISPLAYCONFIG_PATH_INFO *paths;
+    UINT32 pathCount;
+} DisplayConfigPaths;
+#endif
+
+// Update all monitor info in PlatformData. This function is called via EnumDisplayMonitors
+static BOOL CALLBACK RefreshMonitorsProc(HMONITOR handle, HDC hdc, LPRECT rect, LPARAM lparam)
+{
+    MONITORINFOEXW info = { 0 };
+    info.cbSize = sizeof(info);
+    if (!GetMonitorInfoW(handle, (MONITORINFO *)&info)) return TRUE;
+
+    if (platform.monitorCount == platform.monitorCapacity)
+    {
+        platform.monitorCapacity += 1;
+        platform.monitors = (Win32Monitor *)RL_REALLOC(platform.monitors, platform.monitorCapacity*sizeof(Win32Monitor));
+    }
+
+    bool isPrimary = ((info.dwFlags & MONITORINFOF_PRIMARY) != 0);
+
+    // The primary monitor should always be at the first index
+    if (isPrimary && (platform.monitorCount > 0)) memmove(platform.monitors + 1, platform.monitors, sizeof(Win32Monitor)*platform.monitorCount);
+
+    Win32Monitor *monitor = &platform.monitors[(isPrimary)? 0 : platform.monitorCount];
+    *monitor = (Win32Monitor){ 0 };
+
+    monitor->handle = handle;
+
+    DEVMODEW dm = { 0 };
+    dm.dmSize = sizeof(dm);
+    if (EnumDisplaySettingsExW(info.szDevice, ENUM_CURRENT_SETTINGS, &dm, EDS_ROTATEDMODE))
+    {
+        monitor->x = (int)dm.dmPosition.x;
+        monitor->y = (int)dm.dmPosition.y;
+        monitor->width = (int)dm.dmPelsWidth;
+        monitor->height = (int)dm.dmPelsHeight;
+        monitor->refreshRate = (int)dm.dmDisplayFrequency;
+    }
+
+    const WCHAR *monitorNameW = NULL;
+
+#ifdef WIN32_HAS_DISPLAY_CONFIG
+    DISPLAYCONFIG_TARGET_DEVICE_NAME targetName = { 0 };
+
+    if ((lparam != 0) && (pDisplayConfigGetDeviceInfo != NULL))
+    {
+        DisplayConfigPaths *displayConfig = (DisplayConfigPaths *)lparam;
+        UINT pathCount = displayConfig->pathCount;
+        DISPLAYCONFIG_PATH_INFO *paths = displayConfig->paths;
+
+        for (UINT32 i = 0; i < pathCount; i++)
+        {
+            DISPLAYCONFIG_SOURCE_DEVICE_NAME sourceName = { 0 };
+            sourceName.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+            sourceName.header.size = sizeof(sourceName);
+            sourceName.header.adapterId = paths[i].sourceInfo.adapterId;
+            sourceName.header.id = paths[i].sourceInfo.id;
+
+            if ((pDisplayConfigGetDeviceInfo(&sourceName.header) == ERROR_SUCCESS) && (wcscmp(sourceName.viewGdiDeviceName, info.szDevice) == 0))
+            {
+                targetName.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+                targetName.header.size = sizeof(targetName);
+                targetName.header.adapterId = paths[i].targetInfo.adapterId;
+                targetName.header.id = paths[i].targetInfo.id;
+
+                if ((pDisplayConfigGetDeviceInfo(&targetName.header) == ERROR_SUCCESS) && (targetName.monitorFriendlyDeviceName[0] != L'\0'))
+                {
+                    monitorNameW = targetName.monitorFriendlyDeviceName;
+                    break;
+                }
+            }
+        }
+    }
+#endif
+
+    DISPLAY_DEVICEW display = { 0 };
+    if (monitorNameW == NULL)
+    {
+        for (DWORD displayIndex = 0; ; displayIndex++)
+        {
+            display = (DISPLAY_DEVICEW){ 0 };
+            display.cb = sizeof(display);
+
+            if (!EnumDisplayDevicesW(info.szDevice, displayIndex, &display, 0)) break;
+            if (((display.StateFlags & DISPLAY_DEVICE_ACTIVE) != 0) && (display.DeviceString[0] != L'\0'))
+            {
+                // Take name from first active display and break out of loop
+                monitorNameW = display.DeviceString;
+                break;
+            }
+        }
+    }
+
+    if (monitorNameW == NULL) monitorNameW = info.szDevice;
+
+    int nameSize = WideCharToMultiByte(CP_UTF8, 0, monitorNameW, -1, NULL, 0, NULL, NULL);
+    if (nameSize > 0)
+    {
+        monitor->name = (char *)RL_CALLOC(nameSize, sizeof(char));
+        WideCharToMultiByte(CP_UTF8, 0, monitorNameW, -1, monitor->name, nameSize, NULL, NULL);
+    }
+
+    HDC dc = CreateDCW(L"DISPLAY", info.szDevice, NULL, NULL);
+    if (dc)
+    {
+        // Checking these functions as a proxy for Windows version
+        if ((pSetProcessDpiAwarenessContext != NULL) || (pGetDpiForMonitor != NULL))
+        {
+            // Windows 8.1+, HORZSIZE/VERTSIZE report physical size in millimeters
+            monitor->physicalWidth = GetDeviceCaps(dc, HORZSIZE);
+            monitor->physicalHeight = GetDeviceCaps(dc, VERTSIZE);
+        }
+        else
+        {
+            // Older Windows fallback: use system DPI
+            int dpiX = GetDeviceCaps(dc, LOGPIXELSX);
+            int dpiY = GetDeviceCaps(dc, LOGPIXELSY);
+
+            // Divide native display resolution by DPI to get physical size in inches
+            // Multiply by 25.4 to convert from inches to millimeters
+            if (dpiX > 0) monitor->physicalWidth = (int)(dm.dmPelsWidth*25.4f/dpiX);
+            if (dpiY > 0) monitor->physicalHeight = (int)(dm.dmPelsHeight*25.4f/dpiY);
+        }
+
+        DeleteDC(dc);
+    }
+
+    platform.monitorCount += 1;
+
+    // Return TRUE to continue iterating
+    return TRUE;
+}
+
+static void RefreshMonitors(void)
+{
+    for (int i = 0; i < platform.monitorCount; i++)
+    {
+        if (platform.monitors[i].name != NULL) RL_FREE(platform.monitors[i].name);
+        platform.monitors[i].name = NULL;
+    }
+    platform.monitorCount = 0;
+
+    LPARAM lparam = 0;
+
+#ifdef WIN32_HAS_DISPLAY_CONFIG
+    DisplayConfigPaths displayConfig = { 0 };
+
+    UINT32 pathCount = 0;
+    UINT32 modeCount = 0;
+    if ((pGetDisplayConfigBufferSizes != NULL) && (pGetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &pathCount, &modeCount) == ERROR_SUCCESS))
+    {
+        if ((pathCount > 0) && (modeCount > 0))
+        {
+            DISPLAYCONFIG_PATH_INFO *paths = (DISPLAYCONFIG_PATH_INFO *)RL_CALLOC(pathCount, sizeof(DISPLAYCONFIG_PATH_INFO));
+            DISPLAYCONFIG_MODE_INFO *modes = (DISPLAYCONFIG_MODE_INFO *)RL_CALLOC(modeCount, sizeof(DISPLAYCONFIG_MODE_INFO));
+
+            if ((pQueryDisplayConfig != NULL) && (pQueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &pathCount, paths, &modeCount, modes, NULL) == ERROR_SUCCESS))
+            {
+                displayConfig.paths = paths;
+                displayConfig.pathCount = pathCount;
+                lparam = (LPARAM)&displayConfig;
+            }
+            else RL_FREE(paths);
+
+            RL_FREE(modes);
+        }
+    }
+#endif
+
+    EnumDisplayMonitors(NULL, NULL, RefreshMonitorsProc, lparam);
+    platform.currentMonitor = GetMonitorIndexFromHWND(platform.hwnd);
+
+#ifdef WIN32_HAS_DISPLAY_CONFIG
+    if (displayConfig.paths != NULL) RL_FREE(displayConfig.paths);
+#endif
+}
+
 int GetMonitorCount(void)
 {
-    int count = 0;
-
-    int result = EnumDisplayMonitors(NULL, NULL, CountMonitorsProc, (LPARAM)&count);
-    if (result == 0) TRACELOG(LOG_ERROR, "%s failed, error=%lu", "EnumDisplayMonitors", GetLastError());
-
-    return count;
+    return platform.monitorCount;
 }
 
 // Get current monitor where window is placed
 int GetCurrentMonitor(void)
 {
-    HMONITOR monitor = MonitorFromWindow(platform.hwnd, MONITOR_DEFAULTTOPRIMARY);
-    if (!monitor) TRACELOG(LOG_ERROR, "%s failed, error=%lu", "MonitorFromWindow", GetLastError());
-
-    MonitorInfo info = { 0 };
-    info.needle = monitor;
-    info.index = 0;
-    info.matchIndex = -1;
-
-    int result = EnumDisplayMonitors(NULL, NULL, FindMonitorProc, (LPARAM)&info);
-    if (result == 0) TRACELOG(LOG_ERROR, "%s failed, error=%lu", "EnumDisplayMonitors", GetLastError());
-
-    return info.matchIndex;
+    return platform.currentMonitor;
 }
 
 // Get selected monitor position
 Vector2 GetMonitorPosition(int monitor)
 {
-    TRACELOG(LOG_WARNING, "GetMonitorPosition not implemented");
-    return (Vector2){ 0, 0 };
+    Vector2 position = { 0 };
+
+    if ((monitor >= 0) && (monitor < platform.monitorCount))
+    {
+        position.x = (float)platform.monitors[monitor].x;
+        position.y = (float)platform.monitors[monitor].y;
+    }
+    else TRACELOG(LOG_WARNING, "WIN32: Failed to find monitor with index %d", monitor);
+
+    return position;
 }
 
 // Get selected monitor width (currently used by monitor)
 int GetMonitorWidth(int monitor)
 {
-    //TRACELOG(LOG_WARNING, "GetMonitorWidth not implemented");
-    return 0;
+    int width = 0;
+
+    if ((monitor >= 0) && (monitor < platform.monitorCount)) width = platform.monitors[monitor].width;
+    else TRACELOG(LOG_WARNING, "WIN32: Failed to find monitor with index %d", monitor);
+
+    return width;
 }
 
 // Get selected monitor height (currently used by monitor)
 int GetMonitorHeight(int monitor)
 {
-    //TRACELOG(LOG_WARNING, "GetMonitorHeight not implemented");
-    return 0;
+    int height = 0;
+
+    if ((monitor >= 0) && (monitor < platform.monitorCount)) height = platform.monitors[monitor].height;
+    else TRACELOG(LOG_WARNING, "WIN32: Failed to find monitor with index %d", monitor);
+
+    return height;
 }
 
 // Get selected monitor physical width in millimetres
 int GetMonitorPhysicalWidth(int monitor)
 {
-    TRACELOG(LOG_WARNING, "GetMonitorPhysicalWidth not implemented");
-    return 0;
+    int physicalWidth = 0;
+
+    if ((monitor >= 0) && (monitor < platform.monitorCount)) physicalWidth = platform.monitors[monitor].physicalWidth;
+    else TRACELOG(LOG_WARNING, "WIN32: Failed to find monitor with index %d", monitor);
+
+    return physicalWidth;
 }
 
 // Get selected monitor physical height in millimetres
 int GetMonitorPhysicalHeight(int monitor)
 {
-    TRACELOG(LOG_WARNING, "GetMonitorPhysicalHeight not implemented");
-    return 0;
+    int physicalHeight = 0;
+
+    if ((monitor >= 0) && (monitor < platform.monitorCount)) physicalHeight = platform.monitors[monitor].physicalHeight;
+    else TRACELOG(LOG_WARNING, "WIN32: Failed to find monitor with index %d", monitor);
+
+    return physicalHeight;
 }
 
 // Get selected monitor refresh rate
 int GetMonitorRefreshRate(int monitor)
 {
-    TRACELOG(LOG_WARNING, "GetMonitorRefreshRate not implemented");
-    return 0;
+    int refreshRate = 0;
+
+    if ((monitor >= 0) && (monitor < platform.monitorCount)) refreshRate = platform.monitors[monitor].refreshRate;
+    else TRACELOG(LOG_WARNING, "WIN32: Failed to find monitor with index %d", monitor);
+
+    return refreshRate;
 }
 
 // Get the human-readable, UTF-8 encoded name of the selected monitor
 const char *GetMonitorName(int monitor)
 {
-    TRACELOG(LOG_WARNING, "GetMonitorName not implemented");
-    return 0;
+    const char *name = NULL;
+
+    if ((monitor >= 0) && (monitor < platform.monitorCount)) name = platform.monitors[monitor].name;
+    else TRACELOG(LOG_WARNING, "WIN32: Failed to find monitor with index %d", monitor);
+
+    return name;
 }
 
 // Get window position XY on monitor
 Vector2 GetWindowPosition(void)
 {
-    //TRACELOG(LOG_WARNING, "GetWindowPosition not implemented");
-    return (Vector2){ 0, 0 };
+    return (Vector2){ (float)CORE.Window.position.x, (float)CORE.Window.position.y };
 }
 
 // Get window scale DPI factor for current monitor
 Vector2 GetWindowScaleDPI(void)
 {
-    float scale = ((float)GetDpiForWindow(platform.hwnd))/96.0f;
+    float scale = ((float)GetDpiForWindowCompat(platform.hwnd))/96.0f;
     return (Vector2){ scale, scale };
 }
 
 // Set clipboard text content
 void SetClipboardText(const char *text)
 {
-    TRACELOG(LOG_WARNING, "SetClipboardText not implemented");
+    if (OpenClipboard(platform.hwnd))
+    {
+        if (text == NULL) EmptyClipboard();
+        else
+        {
+            size_t length = strlen(text);
+
+            int clipboardTextLength = MultiByteToWideChar(CP_UTF8, 0, text, (int)(length + 1), NULL, 0);
+            if (clipboardTextLength != 0)
+            {
+                HGLOBAL globalHandle = GlobalAlloc(GMEM_MOVEABLE, clipboardTextLength*sizeof(wchar_t));
+
+                if (globalHandle)
+                {
+                    LPVOID clipboardText = GlobalLock(globalHandle);
+                    int charactersCopied = 0;
+                    if (clipboardText != NULL)
+                    {
+                        // Directly copies text to clipboardText and converts from UTF-8 to UTF-16
+                        charactersCopied = MultiByteToWideChar(CP_UTF8, 0, text, (int)(length + 1), clipboardText, clipboardTextLength);
+                        GlobalUnlock(globalHandle);
+                    }
+
+                    if (charactersCopied != 0)
+                    {
+                        EmptyClipboard();
+
+                        // We don't need to call GlobalFree when SetClipboardData succeeds; Windows takes control of the memory
+                        HANDLE clipboardData = SetClipboardData(CF_UNICODETEXT, globalHandle);
+                        if (!clipboardData)
+                        {
+                            TRACELOG(LOG_WARNING, "Clipboard: Failed to set clipboard text.");
+                            GlobalFree(globalHandle);
+                        }
+                    }
+                    else GlobalFree(globalHandle);
+                }
+            }
+        }
+
+        CloseClipboard();
+    }
+    else TRACELOG(LOG_WARNING, "Clipboard: Failed to write to clipboard. It may be locked by another program.");
 }
 
 // Get clipboard text content
 const char *GetClipboardText(void)
 {
-    TRACELOG(LOG_WARNING, "GetClipboardText not implemented");
-    return NULL;
+    if (platform.clipboardText != NULL)
+    {
+        RL_FREE(platform.clipboardText);
+        platform.clipboardText = NULL;
+    }
+
+    if (OpenClipboard(platform.hwnd))
+    {
+        HANDLE clipboardDataHandle = GetClipboardData(CF_UNICODETEXT);
+        if (clipboardDataHandle)
+        {
+            wchar_t *clipboardText = GlobalLock(clipboardDataHandle);
+            if (clipboardText != NULL)
+            {
+                // The clipboard data can't be trusted. It may or may not be null-terminated!
+                size_t maxLength = GlobalSize(clipboardDataHandle)/sizeof(wchar_t);
+                int length = (int)wcsnlen(clipboardText, maxLength);
+
+                int size = WideCharToMultiByte(CP_UTF8, 0, clipboardText, length, NULL, 0, NULL, NULL);
+                char *utf8Text = (char *)RL_CALLOC(size + 1, 1);
+
+                if ((size > 0) && (WideCharToMultiByte(CP_UTF8, 0, clipboardText, length, utf8Text, size, NULL, NULL) == 0)) size = 0;
+                utf8Text[size] = '\0';
+
+                platform.clipboardText = utf8Text;
+
+                GlobalUnlock(clipboardDataHandle);
+            }
+        }
+
+        CloseClipboard();
+    }
+    else
+    {
+        TRACELOG(LOG_WARNING, "Clipboard: Failed to read clipboard. It may be locked by another program.");
+    }
+
+    return platform.clipboardText;
+}
+
+// Set clipboard image content
+bool SetClipboardImage(Image image)
+{
+    bool result = false;
+
+    BOOL opened = OpenClipboard(NULL);
+    if (opened)
+    {
+        EmptyClipboard();
+
+        Image imCopy = { 0 };
+        bool useCopy = false;
+        if (image.format != PIXELFORMAT_UNCOMPRESSED_R8G8B8A8)
+        {
+            // Make sure data is RGBA 32bit
+            imCopy = ImageCopy(image);
+            ImageFormat(&imCopy, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
+            useCopy = true;
+        }
+
+        // Calculate bitmap information size.
+        BITMAPINFOHEADER header = { 0 };
+        header.biSize = sizeof(BITMAPINFOHEADER);
+        header.biWidth = image.width;
+        header.biHeight = -image.height; // Top-down bitmap
+        header.biPlanes = 1;
+        header.biBitCount = 32;
+        header.biCompression = BI_RGB;
+        header.biSizeImage = image.width*image.height*4;
+
+        SIZE_T size = sizeof(header) + header.biSizeImage;
+
+        HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, size);
+
+        if (memory)
+        {
+            BYTE *data = (BYTE *)GlobalLock(memory);
+
+            memcpy(data, &header, sizeof(header));
+            memcpy(data + sizeof(header), useCopy? imCopy.data : image.data, header.biSizeImage);
+
+            GlobalUnlock(memory);
+
+            HANDLE clipset = SetClipboardData(CF_DIB, memory);
+            if (clipset == NULL) GlobalFree(memory);
+        }
+
+        if (useCopy) UnloadImage(imCopy);
+
+        CloseClipboard();
+    }
+
+    return result;
 }
 
 // Get clipboard image
@@ -1134,7 +1858,25 @@ Image GetClipboardImage(void)
 {
     Image image = { 0 };
 
-    TRACELOG(LOG_WARNING, "GetClipboardText not implemented");
+#if !SUPPORT_MODULE_RTEXTURES
+    TRACELOG(LOG_WARNING, "Clipboard image requires SUPPORT_MODULE_RTEXTURES to work");
+    return image;
+#endif
+
+    unsigned int dataSize = 0;
+    void *fileData = NULL;
+    int width = 0;
+    int height = 0;
+
+    fileData = (void *)Win32GetClipboardImageData(&width, &height, &dataSize);
+
+    if (fileData == NULL) TRACELOG(LOG_WARNING, "Clipboard image: Couldn't get clipboard data.");
+    else
+    {
+        // TODO: Support additional image file-formats
+        image = LoadImageFromMemory(".bmp", (const unsigned char*)fileData, (int)dataSize);
+        RL_FREE(fileData);
+    }
 
     return image;
 }
@@ -1142,7 +1884,7 @@ Image GetClipboardImage(void)
 // Show mouse cursor
 void ShowCursor(void)
 {
-    SetCursor(LoadCursorW(NULL, (LPCWSTR)IDC_ARROW));
+    if (IsCursorInClientArea()) SetCursor(platform.cursorHandle);
     CORE.Input.Mouse.cursorHidden = false;
 }
 
@@ -1151,7 +1893,7 @@ void HideCursor(void)
 {
     // NOTE: Using SetCursor() instead of ShowCursor() because
     // it makes it easy to only hide the cursor while it's inside the client area
-    SetCursor(NULL);
+    if (IsCursorInClientArea()) SetCursor(NULL);
     CORE.Input.Mouse.cursorHidden = true;
 }
 
@@ -1290,7 +2032,26 @@ int SetGamepadMappings(const char *mappings)
 // Set gamepad vibration
 void SetGamepadVibration(int gamepad, float leftMotor, float rightMotor, float duration)
 {
-    TRACELOG(LOG_WARNING, "SetGamepadVibration not implemented");
+    if (leftMotor < 0.0f) leftMotor = 0.0f;
+    if (leftMotor > 1.0f) leftMotor = 1.0f;
+    if (rightMotor < 0.0f) rightMotor = 0.0f;
+    if (rightMotor > 1.0f) rightMotor = 1.0f;
+    if (duration > MAX_GAMEPAD_VIBRATION_TIME) duration = MAX_GAMEPAD_VIBRATION_TIME;
+    if (duration <= 0.0f)
+    {
+        duration = 0.0f;
+        leftMotor = 0.0f;
+        rightMotor = 0.0f;
+    }
+
+    if ((gamepad >= 0) && (gamepad < MAX_GAMEPADS) && (gamepad < XUSER_MAX_COUNT) && CORE.Input.Gamepad.ready[gamepad] && (pXInputSetState != NULL))
+    {
+        XINPUT_VIBRATION vibration = { (WORD)(leftMotor*65535.0f), (WORD)(rightMotor*65535.0f) };
+        pXInputSetState(gamepad, &vibration);
+
+        if (((vibration.wLeftMotorSpeed > 0) || (vibration.wRightMotorSpeed > 0)) && (duration > 0.0f)) platform.gamepadVibrationEndTime[gamepad] = GetTime() + (double)duration;
+        else platform.gamepadVibrationEndTime[gamepad] = 0.0;
+    }
 }
 
 // Set mouse position XY
@@ -1298,11 +2059,22 @@ void SetMousePosition(int x, int y)
 {
     if (!CORE.Input.Mouse.cursorLocked)
     {
-        CORE.Input.Mouse.currentPosition = (Vector2){ (float)x, (float)y };
+        // Set the cursor position relative to the top-left corner of the window's client area
+        POINT topLeft = { 0 };
 
-        TRACELOG(LOG_WARNING, "SetMousePosition not implemented at platform level");
+        // Skip if window is minimized or if ClientToScreen calculation fails
+        if (!IsIconic(platform.hwnd) && ClientToScreen(platform.hwnd, &topLeft))
+        {
+            Vector2 scale = CORE.Input.Mouse.scale;
+            int xScaled = (int)roundf(x/scale.x);
+            int yScaled = (int)roundf(y/scale.y);
+            if (SetCursorPos(topLeft.x + xScaled, topLeft.y + yScaled))
+            {
+                CORE.Input.Mouse.currentPosition = (Vector2){ (float)xScaled, (float)yScaled };
+            }
+        }
     }
-    else TRACELOG(LOG_WARNING, "INPUT: MOUSE: Cursor not enabled");
+    else TRACELOG(LOG_WARNING, "INPUT: MOUSE: Unable to set mouse position. The cursor is locked");
 }
 
 // Set mouse cursor
@@ -1312,15 +2084,22 @@ void SetMouseCursor(int cursor)
     HCURSOR hcursor = LoadCursorW(NULL, cursorName);
     if (!hcursor) TRACELOG(LOG_ERROR, "WIN32: Failed to load requested cursor [ERROR: %lu]", GetLastError());
 
-    SetCursor(hcursor);
-    CORE.Input.Mouse.cursorHidden = false;
+    if (IsCursorInClientArea() && !CORE.Input.Mouse.cursorHidden) SetCursor(hcursor);
+    CORE.Input.Mouse.cursor = cursor;
+    platform.cursorHandle = hcursor;
 }
 
 // Get physical key name
 const char *GetKeyName(int key)
 {
-    TRACELOG(LOG_WARNING, "GetKeyName not implemented");
-    return NULL;
+    bool printable = (key == KEY_KP_EQUAL) ||
+                     ((key >= KEY_KP_0) && (key <= KEY_KP_ADD)) ||
+                     ((key >= KEY_APOSTROPHE) && (key <= KEY_GRAVE));
+
+    if (!printable) return NULL;
+    if (keyNames[KeySlot(key)][0] == 0) return NULL;
+
+    return keyNames[KeySlot(key)];
 }
 
 // Register all input events
@@ -1333,20 +2112,32 @@ void PollInputEvents(void)
     // Reset key repeats
     for (int i = 0; i < MAX_KEYBOARD_KEYS; i++) CORE.Input.Keyboard.keyRepeatInFrame[i] = 0;
 
+    // Register previous mouse states
+    for (int i = 0; i < MAX_MOUSE_BUTTONS; i++) CORE.Input.Mouse.previousButtonState[i] = CORE.Input.Mouse.currentButtonState[i];
+
     // Reset last gamepad button/axis registered state
     CORE.Input.Gamepad.lastButtonPressed = 0; // GAMEPAD_BUTTON_UNKNOWN
-    //CORE.Input.Gamepad.axisCount = 0;
+    memcpy(&CORE.Input.Gamepad.previousButtonState, &CORE.Input.Gamepad.currentButtonState, sizeof(CORE.Input.Gamepad.previousButtonState));
+    memset(&CORE.Input.Gamepad.currentButtonState, 0, sizeof(CORE.Input.Gamepad.currentButtonState));
+    memset(&CORE.Input.Gamepad.axisState, 0, sizeof(CORE.Input.Gamepad.axisState));
+    for (int i = 0; i < MAX_GAMEPADS; i++)
+    {
+        CORE.Input.Gamepad.axisState[i][GAMEPAD_AXIS_LEFT_TRIGGER] = -1.0f;
+        CORE.Input.Gamepad.axisState[i][GAMEPAD_AXIS_RIGHT_TRIGGER] = -1.0f;
+    }
 
     // Register previous touch states
     for (int i = 0; i < MAX_TOUCH_POINTS; i++) CORE.Input.Touch.previousTouchState[i] = CORE.Input.Touch.currentTouchState[i];
 
+    // Register previous touch positions
+    for (int i = 0; i < MAX_TOUCH_POINTS; i++) CORE.Input.Touch.previousPosition[i] = CORE.Input.Touch.currentPosition[i];
+
     // Reset touch positions
     // TODO: It resets on target platform the mouse position and not filled again until a move-event,
     // so, if mouse is not moved it returns a (0, 0) position... this behaviour should be reviewed!
-    //for (int i = 0; i < MAX_TOUCH_POINTS; i++) CORE.Input.Touch.position[i] = (Vector2){ 0, 0 };
+    //for (int i = 0; i < MAX_TOUCH_POINTS; i++) CORE.Input.Touch.currentPosition[i] = (Vector2){ 0, 0 };
 
     memcpy(CORE.Input.Keyboard.previousKeyState, CORE.Input.Keyboard.currentKeyState, sizeof(CORE.Input.Keyboard.previousKeyState));
-    memset(CORE.Input.Keyboard.keyRepeatInFrame, 0, sizeof(CORE.Input.Keyboard.keyRepeatInFrame));
 
     // Register previous mouse wheel state
     CORE.Input.Mouse.previousWheelMove = CORE.Input.Mouse.currentWheelMove;
@@ -1355,6 +2146,9 @@ void PollInputEvents(void)
     // Register previous mouse position
     CORE.Input.Mouse.previousPosition = CORE.Input.Mouse.currentPosition;
 
+    CORE.Window.resizedLastFrame = false;
+    CORE.Window.shouldClose = false;
+
     // Process windows messages
     MSG msg = { 0 };
     while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
@@ -1362,17 +2156,158 @@ void PollInputEvents(void)
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
+
+    if ((platform.previousRenderWidth != CORE.Window.render.width) || (platform.previousRenderHeight != CORE.Window.render.height))
+    {
+        SetupViewport(CORE.Window.render.width, CORE.Window.render.height);
+#if defined(GRAPHICS_API_OPENGL_SOFTWARE)
+        if (rlGetVersion() == RL_OPENGL_SOFTWARE)
+        {
+            BITMAPINFO bmi = { 0 };
+            ZeroMemory(&bmi, sizeof(bmi));
+            bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            bmi.bmiHeader.biWidth = (LONG)CORE.Window.render.width;
+            bmi.bmiHeader.biHeight = -(LONG)(CORE.Window.render.height); // Top-down bitmap
+            bmi.bmiHeader.biPlanes = 1;
+            bmi.bmiHeader.biBitCount  = 32;         // 32-bit BGRA
+            bmi.bmiHeader.biCompression = BI_RGB;
+
+            platform.hbitmap = CreateDIBSection(
+                platform.hdcmem, &bmi, DIB_RGB_COLORS,
+                (void **)&platform.pixels, NULL, 0);
+
+            HGDIOBJ oldBitmap = SelectObject(platform.hdcmem, platform.hbitmap);
+            DeleteObject(oldBitmap);
+
+            swResize(CORE.Window.render.width, CORE.Window.render.height);
+        }
+#endif
+        platform.previousRenderWidth = CORE.Window.render.width;
+        platform.previousRenderHeight = CORE.Window.render.height;
+    }
+
+    if ((pXInputGetState != NULL) && !FLAG_IS_SET(CORE.Window.flags, FLAG_WINDOW_UNFOCUSED))
+    {
+        for (int i = 0; (i < MAX_GAMEPADS) && (i < XUSER_MAX_COUNT); i++)
+        {
+            if (CORE.Input.Gamepad.ready[i])
+            {
+                XINPUT_STATE state = { 0 };
+                DWORD error = pXInputGetState(i, &state);
+                if (error == ERROR_DEVICE_NOT_CONNECTED)
+                {
+                    // Device is no longer connected; clear its state to zero
+                    CORE.Input.Gamepad.ready[i] = false;
+                    CORE.Input.Gamepad.axisCount[i] = 0;
+                    memset(&CORE.Input.Gamepad.name[i], 0, sizeof(CORE.Input.Gamepad.name[i]));
+                    memset(&CORE.Input.Gamepad.previousButtonState[i], 0, sizeof(CORE.Input.Gamepad.previousButtonState[i]));
+
+                    platform.gamepadVibrationEndTime[i] = 0.0;
+
+                    TRACELOG(LOG_INFO, "WIN32: XInput gamepad at index %d has been disconnected", i);
+                }
+                else if (error == ERROR_SUCCESS)
+                {
+                    WORD buttons = state.Gamepad.wButtons;
+
+                    CORE.Input.Gamepad.currentButtonState[i][GAMEPAD_BUTTON_LEFT_FACE_UP] = (buttons & XINPUT_GAMEPAD_DPAD_UP) != 0;
+                    CORE.Input.Gamepad.currentButtonState[i][GAMEPAD_BUTTON_LEFT_FACE_RIGHT] = (buttons & XINPUT_GAMEPAD_DPAD_RIGHT) != 0;
+                    CORE.Input.Gamepad.currentButtonState[i][GAMEPAD_BUTTON_LEFT_FACE_DOWN] = (buttons & XINPUT_GAMEPAD_DPAD_DOWN) != 0;
+                    CORE.Input.Gamepad.currentButtonState[i][GAMEPAD_BUTTON_LEFT_FACE_LEFT] = (buttons & XINPUT_GAMEPAD_DPAD_LEFT) != 0;
+                    CORE.Input.Gamepad.currentButtonState[i][GAMEPAD_BUTTON_RIGHT_FACE_UP] = (buttons & XINPUT_GAMEPAD_Y) != 0;
+                    CORE.Input.Gamepad.currentButtonState[i][GAMEPAD_BUTTON_RIGHT_FACE_RIGHT] = (buttons & XINPUT_GAMEPAD_B) != 0;
+                    CORE.Input.Gamepad.currentButtonState[i][GAMEPAD_BUTTON_RIGHT_FACE_DOWN] = (buttons & XINPUT_GAMEPAD_A) != 0;
+                    CORE.Input.Gamepad.currentButtonState[i][GAMEPAD_BUTTON_RIGHT_FACE_LEFT] = (buttons & XINPUT_GAMEPAD_X) != 0;
+                    CORE.Input.Gamepad.currentButtonState[i][GAMEPAD_BUTTON_MIDDLE_LEFT] = (buttons & XINPUT_GAMEPAD_BACK) != 0;
+                    CORE.Input.Gamepad.currentButtonState[i][GAMEPAD_BUTTON_MIDDLE_RIGHT] = (buttons & XINPUT_GAMEPAD_START) != 0;
+                    CORE.Input.Gamepad.currentButtonState[i][GAMEPAD_BUTTON_LEFT_THUMB] = (buttons & XINPUT_GAMEPAD_LEFT_THUMB) != 0;
+                    CORE.Input.Gamepad.currentButtonState[i][GAMEPAD_BUTTON_RIGHT_THUMB] = (buttons & XINPUT_GAMEPAD_RIGHT_THUMB) != 0;
+
+                    CORE.Input.Gamepad.currentButtonState[i][GAMEPAD_BUTTON_MIDDLE] = (buttons & XINPUT_GAMEPAD_GUIDE) != 0;
+                    CORE.Input.Gamepad.currentButtonState[i][GAMEPAD_BUTTON_LEFT_TRIGGER_1] = (buttons & XINPUT_GAMEPAD_LEFT_SHOULDER) != 0;
+                    CORE.Input.Gamepad.currentButtonState[i][GAMEPAD_BUTTON_RIGHT_TRIGGER_1] = (buttons & XINPUT_GAMEPAD_RIGHT_SHOULDER) != 0;
+
+                    SHORT sThumbLX = state.Gamepad.sThumbLX;
+                    SHORT sThumbLY = state.Gamepad.sThumbLY;
+                    SHORT sThumbRX = state.Gamepad.sThumbRX;
+                    SHORT sThumbRY = state.Gamepad.sThumbRY;
+
+                    // Convert thumbsticks from SHORT (-32768..32767) to float
+                    CORE.Input.Gamepad.axisState[i][GAMEPAD_AXIS_LEFT_X] = (sThumbLX < 0)? (float)sThumbLX/32768.0f : (float)sThumbLX/32767.0f;
+                    CORE.Input.Gamepad.axisState[i][GAMEPAD_AXIS_LEFT_Y] = (sThumbLY < 0)? (float)-sThumbLY/32768.0f : (float)-sThumbLY/32767.0f;
+                    CORE.Input.Gamepad.axisState[i][GAMEPAD_AXIS_RIGHT_X] = (sThumbRX < 0)? (float)sThumbRX/32768.0f : (float)sThumbRX/32767.0f;
+                    CORE.Input.Gamepad.axisState[i][GAMEPAD_AXIS_RIGHT_Y] = (sThumbRY < 0)? (float)-sThumbRY/32768.0f : (float)-sThumbRY/32767.0f;
+
+                    BYTE bLeftTrigger = state.Gamepad.bLeftTrigger;
+                    BYTE bRightTrigger = state.Gamepad.bRightTrigger;
+                    CORE.Input.Gamepad.currentButtonState[i][GAMEPAD_BUTTON_LEFT_TRIGGER_2] = (bLeftTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD);
+                    CORE.Input.Gamepad.currentButtonState[i][GAMEPAD_BUTTON_RIGHT_TRIGGER_2] = (bRightTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD);
+                    CORE.Input.Gamepad.axisState[i][GAMEPAD_AXIS_LEFT_TRIGGER] = bLeftTrigger/127.5f - 1.0f;
+                    CORE.Input.Gamepad.axisState[i][GAMEPAD_AXIS_RIGHT_TRIGGER] = bRightTrigger/127.5f - 1.0f;
+
+                    for (int b = 1; b < MAX_GAMEPAD_BUTTONS; b++)
+                    {
+                        if (CORE.Input.Gamepad.currentButtonState[i][b])
+                        {
+                            CORE.Input.Gamepad.lastButtonPressed = b;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (pXInputSetState != NULL)
+    {
+        double time = GetTime();
+        for (int i = 0; (i < MAX_GAMEPADS) && (i < XUSER_MAX_COUNT); i++)
+        {
+            if (CORE.Input.Gamepad.ready[i] && (platform.gamepadVibrationEndTime[i] != 0.0) && (time >= platform.gamepadVibrationEndTime[i]))
+            {
+                XINPUT_VIBRATION vibration = { 0, 0 };
+                pXInputSetState(i, &vibration);
+                platform.gamepadVibrationEndTime[i] = 0.0;
+            }
+        }
+    }
+
+    // Windows will miss key up events for specific keys; check them manually
+    if ((GetKeyState(VK_LSHIFT) & 0x8000) == 0) CORE.Input.Keyboard.currentKeyState[KEY_LEFT_SHIFT] = 0;
+    if ((GetKeyState(VK_RSHIFT) & 0x8000) == 0) CORE.Input.Keyboard.currentKeyState[KEY_RIGHT_SHIFT] = 0;
+    if ((GetKeyState(VK_LWIN) & 0x8000) == 0) CORE.Input.Keyboard.currentKeyState[KEY_LEFT_SUPER] = 0;
+    if ((GetKeyState(VK_RWIN) & 0x8000) == 0) CORE.Input.Keyboard.currentKeyState[KEY_RIGHT_SUPER] = 0;
+
+    // Windows won't send a WM_KEYDOWN event for print screen; check it manually
+    bool isPrintScreenDown = ((GetAsyncKeyState(VK_SNAPSHOT) & 0x8000) != 0) && (GetForegroundWindow() == platform.hwnd);
+    CORE.Input.Keyboard.currentKeyState[KEY_PRINT_SCREEN] = isPrintScreenDown;
+    if (IsKeyPressed(KEY_PRINT_SCREEN) && (CORE.Input.Keyboard.exitKey == KEY_PRINT_SCREEN)) CORE.Window.shouldClose = true;
 }
 
 //----------------------------------------------------------------------------------
 // Module Internal Functions Definition
 //----------------------------------------------------------------------------------
-
 // Initialize modern OpenGL context
 // NOTE: Creating a dummy context first to query required extensions
 HGLRC InitOpenGL(HWND hwnd, HDC hdc)
 {
-    // First, create a dummy context to get WGL extensions
+    // Create an invisible window for initial dummy OpenGL context
+    WNDCLASSEXW dummyWindowClass = {
+        .cbSize = sizeof(WNDCLASSEXW),
+        .style = CS_HREDRAW | CS_VREDRAW | CS_OWNDC,
+        .lpfnWndProc = DefWindowProcW,
+        .hInstance = GetModuleHandleW(NULL),
+        .lpszClassName = L"wglDummy"
+    };
+    RegisterClassExW(&dummyWindowClass);
+
+    HWND dummyWindow = CreateWindowExW(
+        0, dummyWindowClass.lpszClassName, L"dummyWindow",
+        0, 0, 0, 1, 1, NULL, NULL, NULL, NULL);
+
+    HDC dummyHDC = GetDC(dummyWindow);
+
+    // Create a dummy OpenGL context to get WGL extensions
     PIXELFORMATDESCRIPTOR pixelFormatDesc = {
         .nSize = sizeof(PIXELFORMATDESCRIPTOR),
         .nVersion = 1,
@@ -1381,19 +2316,24 @@ HGLRC InitOpenGL(HWND hwnd, HDC hdc)
         .cColorBits = 32,
         .cAlphaBits = 8,
         .cDepthBits = 24,
+        .cStencilBits = 8,
         .iLayerType = PFD_MAIN_PLANE
     };
 
-    int pixelFormat = ChoosePixelFormat(hdc, &pixelFormatDesc);
-    SetPixelFormat(hdc, pixelFormat, &pixelFormatDesc);
+    int dummyPixelFormat = ChoosePixelFormat(dummyHDC, &pixelFormatDesc);
+    SetPixelFormat(dummyHDC, dummyPixelFormat, &pixelFormatDesc);
     //int pixelFormat = ChoosePixelFormat(platform.hdc, &pixelFormatDesc);
     //if (!pixelFormat) { TRACELOG(LOG_ERROR, "%s failed, error=%lu", "ChoosePixelFormat", GetLastError()); return -1; }
     //if (!SetPixelFormat(platform.hdc, pixelFormat, &pixelFormatDesc)) { TRACELOG(LOG_ERROR, "%s failed, error=%lu", "SetPixelFormat", GetLastError()); return -1; }
 
-    HGLRC tempContext = wglCreateContext(hdc);
+    HGLRC tempContext = wglCreateContext(dummyHDC);
     //if (!tempContext) { TRACELOG(LOG_ERROR, "%s failed, error=%lu", "wglCreateContext", GetLastError()); return -1; }
-    BOOL result = wglMakeCurrent(hdc, tempContext);
-    //if (!result) { TRACELOG(LOG_ERROR, "%s failed, error=%lu", "wglMakeCurrent", GetLastError()); return -1; }
+    BOOL result = wglMakeCurrent(dummyHDC, tempContext);
+    if (!result)
+    {
+        TRACELOG(LOG_ERROR, "GL: Context failed to be set as current, error code: %lu", GetLastError());
+        return NULL;
+    }
 
     // Load WGL extension entry points
     wglCreateContextAttribsARB = (PFNWGLCREATECONTEXTATTRIBSARBPROC)wglGetProcAddress("wglCreateContextAttribsARB");
@@ -1402,8 +2342,11 @@ HGLRC InitOpenGL(HWND hwnd, HDC hdc)
     wglGetExtensionsStringARB = (PFNWGLGETEXTENSIONSSTRINGARBPROC)wglGetProcAddress("wglGetExtensionsStringARB");
 
     // Setup modern pixel format if extension is available
+    BOOL setPixelFormatSucceeded = FALSE;
     if (wglChoosePixelFormatARB)
     {
+        bool useMSAA = FLAG_IS_SET(CORE.Window.flags, FLAG_MSAA_4X_HINT);
+
         int pixelFormatAttribs[] = {
             WGL_ACCELERATION_ARB, WGL_FULL_ACCELERATION_ARB,
             WGL_DRAW_TO_WINDOW_ARB, GL_TRUE,
@@ -1411,12 +2354,14 @@ HGLRC InitOpenGL(HWND hwnd, HDC hdc)
             WGL_DOUBLE_BUFFER_ARB, GL_TRUE,
             WGL_PIXEL_TYPE_ARB, WGL_TYPE_RGBA_ARB,
             WGL_COLOR_BITS_ARB, 32,
-            //WGL_RED_BITS_ARB, 8,
-            //WGL_GREEN_BITS_ARB, 8,
-            //WGL_BLUE_BITS_ARB, 8,
-            //WGL_ALPHA_BITS_ARB, 8,
+            WGL_RED_BITS_ARB, 8,
+            WGL_GREEN_BITS_ARB, 8,
+            WGL_BLUE_BITS_ARB, 8,
+            WGL_ALPHA_BITS_ARB, 8,
             WGL_DEPTH_BITS_ARB, 24,
             WGL_STENCIL_BITS_ARB, 8,
+            WGL_SAMPLES_ARB, (useMSAA)? 4 : 0,
+            WGL_SAMPLE_BUFFERS_ARB, (int)useMSAA,
             0 // Terminator
         };
 
@@ -1426,8 +2371,18 @@ HGLRC InitOpenGL(HWND hwnd, HDC hdc)
         {
             PIXELFORMATDESCRIPTOR newPixelFormatDescriptor = { 0 };
             DescribePixelFormat(hdc, format, sizeof(newPixelFormatDescriptor), &newPixelFormatDescriptor);
-            SetPixelFormat(hdc, format, &newPixelFormatDescriptor);
+            setPixelFormatSucceeded = SetPixelFormat(hdc, format, &newPixelFormatDescriptor);
         }
+    }
+
+    if (!setPixelFormatSucceeded)
+    {
+        // If modern pixel format selection failed, fall back to old SetPixelFormat
+        int pixelFormat = ChoosePixelFormat(hdc, &pixelFormatDesc);
+        setPixelFormatSucceeded = SetPixelFormat(hdc, pixelFormat, &pixelFormatDesc);
+
+        if (setPixelFormatSucceeded) TRACELOG(LOG_WARNING, "WGL: Using legacy pixel format, MSAA not available");
+        else TRACELOG(LOG_ERROR, "WGL: Unable to find a suitable pixel format with this graphics driver");
     }
 
     // Create real modern OpenGL context (3.3 core)
@@ -1492,10 +2447,18 @@ HGLRC InitOpenGL(HWND hwnd, HDC hdc)
         // ERROR_INVALID_PROFILE_ARB (0x2096)
         if (realContext == NULL) TRACELOG(LOG_ERROR, "GL: Error creating requested context: %lu", GetLastError());
     }
+    else
+    {
+        // If modern context extension isn't available, fall back to classic context creation
+        realContext = wglCreateContext(hdc);
+    }
 
-    // Cleanup dummy temp context
+    // Cleanup dummy temp context and window
     wglMakeCurrent(NULL, NULL);
     wglDeleteContext(tempContext);
+    ReleaseDC(dummyWindow, dummyHDC);
+    DestroyWindow(dummyWindow);
+    UnregisterClassW(dummyWindowClass.lpszClassName, dummyWindowClass.hInstance);
 
     // Activate real context
     if (realContext) wglMakeCurrent(hdc, realContext);
@@ -1514,28 +2477,19 @@ int InitPlatform(void)
 
     platform.appScreenWidth = CORE.Window.screen.width;
     platform.appScreenHeight = CORE.Window.screen.height;
-    platform.desiredFlags = SanitizeFlags(0 /*SANITIZE_FLAGS_FIRST*/, CORE.Window.flags);
+    platform.desiredFlags = SanitizeFlags(CORE.Window.flags);
 
     // NOTE: From this point CORE.Window.flags should always reflect the actual state of the window
     CORE.Window.flags = FLAG_WINDOW_HIDDEN | (platform.desiredFlags & FLAG_MASK_NO_UPDATE);
     CORE.Window.screenMax.width = 9999;
     CORE.Window.screenMax.height = 9999;
-/*
-    // TODO: Review SetProcessDpiAwarenessContext()
-    // NOTE: SetProcessDpiAwarenessContext() requires Windows 10, version 1703 and shcore.lib linkage
-    if (IsWindows10Version1703OrGreaterWin32())
-    {
-        TRACELOG(LOG_INFO, "DpiAware: >=Win10Creators");
-        if (!SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2))
-            TRACELOG(LOG_ERROR, "%s failed, error %u", "SetProcessDpiAwarenessContext", GetLastError());
-    }
-    else
-    {
-        TRACELOG(LOG_INFO, "DpiAware: <Win10Creators");
-        HRESULT hr = SetProcessDpiAwareness(PROCESS_PER_MONITOR_DPI_AWARE);
-        if (hr < 0) TRACELOG(LOG_ERROR, "%s failed, hresult=0x%lx", "SetProcessDpiAwareness", (DWORD)hr);
-    }
-*/
+
+    platform.cursorHandle = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
+
+    LoadWin32FunctionPointers();
+
+    SetProcessDpiAwareCompat();
+
     HINSTANCE hInstance = GetModuleHandleW(0);
 
     // Define window class
@@ -1545,7 +2499,7 @@ int InitPlatform(void)
         .lpfnWndProc = WndProc,                         // Custom procedure assigned
         .cbWndExtra = sizeof(LONG_PTR),                 // extra space for the Tuple object ptr
         .hInstance = hInstance,
-        .hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW), // TODO: Check if this is really required, since WM_SETCURSOR event is processed
+        .hCursor = platform.cursorHandle,
         .lpszClassName = CLASS_NAME                     // Class name: L"raylibWindow"
     };
 
@@ -1558,34 +2512,6 @@ int InitPlatform(void)
     result = (int)RegisterClassExW(&windowClass);
     if (result == 0) TRACELOG(LOG_ERROR, "WIN32: Failed to register window class [ERROR: %lu]", GetLastError());
 
-    // Get primary monitor info
-    POINT primaryTopLeft = { 0 };
-    HMONITOR monitor = MonitorFromPoint(primaryTopLeft, MONITOR_DEFAULTTOPRIMARY);
-    if (monitor != NULL)
-    {
-        MONITORINFO info = { 0 };
-        info.cbSize = sizeof(info);
-        result = (int)GetMonitorInfoW(monitor, &info);
-
-        if (result == 0) TRACELOG(LOG_WARNING, "WIN32: DISPLAY: Failed to get monitor info [ERROR: %u]", GetLastError());
-        else
-        {
-            CORE.Window.display.width = info.rcMonitor.right - info.rcMonitor.left;
-            CORE.Window.display.height = info.rcMonitor.bottom - info.rcMonitor.top;
-        }
-    }
-    else TRACELOG(LOG_WARNING, "WIN32: DISPLAY: Failed to get primary monitor from point [ERROR: %u]", GetLastError());
-
-    // Adjust the window rectangle so the *client area* matches desired size
-    // NOTE: Window width/height includes borders and title-bar
-    DWORD style = WS_OVERLAPPEDWINDOW;
-    RECT rect = { 0, 0, platform.appScreenWidth, platform.appScreenHeight };
-    AdjustWindowRect(&rect, style, FALSE);
-    //AdjustWindowRectEx(&rect, WS_OVERLAPPEDWINDOW, FALSE, WINDOW_STYLE_EX);
-    //AdjustWindowRectExForDpi(&rect, style, FALSE, WINDOW_STYLE_EX, dpi);
-    int windowWidth  = rect.right - rect.left;
-    int windowHeight = rect.bottom - rect.top;
-
     // Create window
     // NOTE: Title string needs to be converted to WCHAR
     WCHAR *titleWide = NULL;
@@ -1596,9 +2522,9 @@ int InitPlatform(void)
         WINDOW_STYLE_EX,
         CLASS_NAME,
         titleWide,
-        MakeWindowStyle(CORE.Window.flags),     // WS_OVERLAPPEDWINDOW | WS_VISIBLE
+        MakeWindowStyle(CORE.Window.flags | FLAG_WINDOW_HIDDEN),
         CW_USEDEFAULT, CW_USEDEFAULT,
-        windowWidth, windowHeight,  // TODO: Window size [width, height], needs to be updated?
+        CW_USEDEFAULT, CW_USEDEFAULT, // Window size/position will be overridden after creation
         NULL, NULL,
         GetModuleHandleW(NULL), NULL);
 
@@ -1612,29 +2538,11 @@ int InitPlatform(void)
     // NOTE: Windows GDI object that represents a drawing surface
     platform.hdc = GetDC(platform.hwnd);
 
-    if (rlGetVersion() == RL_OPENGL_SOFTWARE) // Using software renderer
-    {
-        // Initialize software framebuffer
-        BITMAPINFO bmi = { 0 };
-        ZeroMemory(&bmi, sizeof(bmi));
-        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-        bmi.bmiHeader.biWidth = platform.appScreenWidth;
-        bmi.bmiHeader.biHeight = -(int)(platform.appScreenHeight); // Top-down bitmap
-        bmi.bmiHeader.biPlanes = 1;
-        bmi.bmiHeader.biBitCount  = 32;         // 32-bit BGRA
-        bmi.bmiHeader.biCompression = BI_RGB;
+    bool highDPIWindowFlag = platform.desiredFlags & FLAG_WINDOW_HIGHDPI;
+    UINT dpi = GetDpiForWindowCompat(platform.hwnd);
+    float dpiScale = dpi/96.0f;
 
-        platform.hdcmem = CreateCompatibleDC(platform.hdc);
-
-        platform.hbitmap = CreateDIBSection(
-            platform.hdcmem, &bmi, DIB_RGB_COLORS,
-            (void **)&platform.pixels, NULL, 0);
-
-        SelectObject(platform.hdcmem, platform.hbitmap);
-
-        //ReleaseDC(platform.hwnd, platform.hdc); // Required?
-    }
-    else
+    if (rlGetVersion() != RL_OPENGL_SOFTWARE)
     {
         // Init hardware-accelerated OpenGL modern context
         platform.glContext = InitOpenGL(platform.hwnd, platform.hdc);
@@ -1642,16 +2550,65 @@ int InitPlatform(void)
 
     CORE.Window.ready = true;
 
-    // Activate window to set focus and show taskbar icon
-    ShowWindow(platform.hwnd, SW_SHOWDEFAULT);
+    RECT rect = { 0, 0, platform.appScreenWidth, platform.appScreenHeight };
+    if (highDPIWindowFlag)
+    {
+        rect.right = (LONG)roundf(platform.appScreenWidth*dpiScale);
+        rect.bottom = (LONG)roundf(platform.appScreenHeight*dpiScale);
+    }
+    AdjustWindowRectExForDpiCompat(
+        &rect, MakeWindowStyle(platform.desiredFlags),
+        FALSE, WINDOW_STYLE_EX, dpi
+    );
+
+    int windowWidth = rect.right - rect.left;
+    int windowHeight = rect.bottom - rect.top;
+
+    // Set initial monitor array capacity. This array only grows with RL_REALLOC
+    platform.monitorCapacity = 1;
+    platform.monitors = (Win32Monitor *)RL_CALLOC(platform.monitorCapacity, sizeof(Win32Monitor));
+    RefreshMonitors();
+    if (platform.monitorCount > 0)
+    {
+        // This is only used for logging on desktop backends
+        CORE.Window.display.width = platform.monitors[platform.currentMonitor].width;
+        CORE.Window.display.height = platform.monitors[platform.currentMonitor].height;
+
+        HMONITOR currentMonitor = platform.monitors[platform.currentMonitor].handle;
+        MONITORINFO monitorInfo = { 0 };
+        monitorInfo.cbSize = sizeof(monitorInfo);
+        if (GetMonitorInfoW(currentMonitor, &monitorInfo))
+        {
+            // rcWork is the monitor area, not including the taskbar
+            RECT rcWork = monitorInfo.rcWork;
+            int monitorWidth = rcWork.right - rcWork.left;
+            int monitorHeight = rcWork.bottom - rcWork.top;
+            int x = rcWork.left + (monitorWidth - windowWidth)/2;
+            int y = rcWork.top + (monitorHeight - windowHeight)/2;
+
+            // Ensure the window doesn't go off-screen; otherwise, the user might not be able to move it
+            if (x < rcWork.left) x = rcWork.left;
+            if (y < rcWork.top) y = rcWork.top;
+
+            // Center the window and set it to the correct DPI-adjusted size
+            SetWindowPos(platform.hwnd, NULL, x, y, windowWidth, windowHeight, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        else TRACELOG(LOG_WARNING, "DISPLAY: Unable to retrieve information about monitor");
+    }
+
+    if ((platform.desiredFlags & FLAG_WINDOW_HIDDEN) == 0)
+    {
+        // Show window and taskbar icon, activate unless FLAG_WINDOW_UNFOCUSED is set
+        bool isUnfocused = ((platform.desiredFlags & FLAG_WINDOW_UNFOCUSED) != 0);
+        if (isUnfocused) CORE.Window.flags |= FLAG_WINDOW_UNFOCUSED;
+        int nCmdShow = (isUnfocused)? SW_SHOWNA : SW_SHOWDEFAULT;
+        ShowWindow(platform.hwnd, nCmdShow);
+    }
 
     // Update flags (in case of deferred state change required)
     UpdateFlags(platform.hwnd, platform.desiredFlags, platform.appScreenWidth, platform.appScreenHeight);
 
-    CORE.Window.render.width = CORE.Window.screen.width;
-    CORE.Window.render.height = CORE.Window.screen.height;
-    CORE.Window.currentFbo.width = CORE.Window.render.width;
-    CORE.Window.currentFbo.height = CORE.Window.render.height;
+    CORE.Window.resizedLastFrame = false;
     TRACELOG(LOG_INFO, "DISPLAY: Device initialized successfully %s",
         FLAG_IS_SET(CORE.Window.flags, FLAG_WINDOW_HIGHDPI)? "(HighDPI)" : "");
     TRACELOG(LOG_INFO, "    > Display size: %i x %i", CORE.Window.display.width, CORE.Window.display.height);
@@ -1666,7 +2623,36 @@ int InitPlatform(void)
         TRACELOG(LOG_INFO, "    > Renderer: %s", glGetString(GL_RENDERER));
         TRACELOG(LOG_INFO, "    > Version:  %s", glGetString(GL_VERSION));
         TRACELOG(LOG_INFO, "    > GLSL:     %s", "NOT SUPPORTED");
+
+        // Initialize software framebuffer
+        BITMAPINFO bmi = { 0 };
+        ZeroMemory(&bmi, sizeof(bmi));
+        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth = (LONG)CORE.Window.render.width;
+        bmi.bmiHeader.biHeight = -(LONG)(CORE.Window.render.height); // Top-down bitmap
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount  = 32;         // 32-bit BGRA
+        bmi.bmiHeader.biCompression = BI_RGB;
+
+        platform.hdcmem = CreateCompatibleDC(platform.hdc);
+
+        platform.hbitmap = CreateDIBSection(
+            platform.hdcmem, &bmi, DIB_RGB_COLORS,
+            (void **)&platform.pixels, NULL, 0);
+
+        SelectObject(platform.hdcmem, platform.hbitmap);
+        //ReleaseDC(platform.hwnd, platform.hdc); // Not required because the window class uses CS_OWNDC
     }
+
+    // Tell Windows to send WM_DEVICECHANGE events to us. These are used to detect when Xinput gamepads are connected/disconnected
+    DEV_BROADCAST_DEVICEINTERFACE_W dbi = { 0 };
+    dbi.dbcc_size = sizeof(dbi);
+    dbi.dbcc_devicetype = DBT_DEVTYP_DEVICEINTERFACE;
+    dbi.dbcc_classguid = (GUID){ 0x4d1e55b2, 0xf16f, 0x11cf, { 0x88, 0xcb, 0x00, 0x11, 0x11, 0x00, 0x00, 0x30 } }; // HID Interface GUID
+    platform.deviceNotify = RegisterDeviceNotificationW(platform.hwnd, (DEV_BROADCAST_HDR *)&dbi, DEVICE_NOTIFY_WINDOW_HANDLE);
+
+    DetectGamepads();
+    UpdateWindowsKeyNames();
 
     // Initialize timing system
     //----------------------------------------------------------------------------
@@ -1691,12 +2677,79 @@ int InitPlatform(void)
 // Close platform
 void ClosePlatform(void)
 {
+    if (platform.deviceNotify != NULL)
+    {
+        UnregisterDeviceNotification(platform.deviceNotify);
+        platform.deviceNotify = NULL;
+    }
+
+    // Clear required platform data
     if (platform.hwnd)
     {
-        int result = DestroyWindow(platform.hwnd);
-        if (result == 0) TRACELOG(LOG_WARNING, "WIN32: WINDOW: Failed on window destroy [ERROR: %u]", GetLastError());
+        // Disable cursor lock (if enabled) and unregister raw input devices
+        EnableCursor();
+
+        BOOL result = DestroyWindow(platform.hwnd);
+        if (!result) TRACELOG(LOG_WARNING, "WIN32: WINDOW: Failed on window destroy [ERROR: %u]", GetLastError());
+
+        HINSTANCE hInstance = GetModuleHandleW(0);
+        result = UnregisterClassW(CLASS_NAME, hInstance);
+        if (!result) TRACELOG(LOG_WARNING, "WIN32: WINDOW: Failed to unregister window class [ERROR: %u]", GetLastError());
+
+        DeletePlatformIconHandles();
+
         platform.hwnd = NULL;
     }
+
+    // Clear clipboard
+    if (platform.clipboardText != NULL)
+    {
+        RL_FREE(platform.clipboardText);
+        platform.clipboardText = NULL;
+    }
+
+    // Unload shcore.dll
+    if (shcore != NULL)
+    {
+        FreeLibrary(shcore);
+        shcore = NULL;
+    }
+
+    // Unload XInput
+    if (xinput != NULL)
+    {
+        if (pXInputSetState != NULL)
+        {
+            // Before freeing the XInput library, stop all controller vibration
+            for (int i = 0; (i < MAX_GAMEPADS) && (i < XUSER_MAX_COUNT); i++)
+            {
+                if (CORE.Input.Gamepad.ready[i])
+                {
+                    XINPUT_VIBRATION vibration = { 0, 0 };
+                    pXInputSetState(i, &vibration);
+                }
+            }
+        }
+
+        FreeLibrary(xinput);
+        xinput = NULL;
+    }
+
+    if (platform.monitors != NULL)
+    {
+        for (int i = 0; i < platform.monitorCount; i++)
+        {
+            if (platform.monitors[i].name != NULL) RL_FREE(platform.monitors[i].name);
+        }
+
+        RL_FREE(platform.monitors);
+    }
+
+    platform = (PlatformData){ 0 };
+
+#if SUPPORT_WINMM_HIGHRES_TIMER && !SUPPORT_BUSY_WAIT_LOOP
+    timeEndPeriod(1); // Restore time period
+#endif
 }
 
 // Window procedure, message processing callback
@@ -1722,6 +2775,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
     {
         case WM_CREATE:
         {
+            DragAcceptFiles(hwnd, TRUE); // Enable file drag and drop
+            
             // WARNING: Not recommended to do OpenGL intialization at this point
 
         } break;
@@ -1767,9 +2822,12 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
         //case WM_QUIT: // Application closing, not related to window
         case WM_KILLFOCUS:
         {
-            memset(CORE.Input.Keyboard.previousKeyState, 0, sizeof(CORE.Input.Keyboard.previousKeyState));
+            CORE.Window.flags |= FLAG_WINDOW_UNFOCUSED;
             memset(CORE.Input.Keyboard.currentKeyState, 0, sizeof(CORE.Input.Keyboard.currentKeyState));
+            memset(CORE.Input.Mouse.currentButtonState, 0, sizeof(CORE.Input.Mouse.currentButtonState));
+            memset(CORE.Input.Touch.currentTouchState, 0, sizeof(CORE.Input.Touch.currentTouchState));
         } break;
+        case WM_SETFOCUS: CORE.Window.flags &= ~FLAG_WINDOW_UNFOCUSED; break;
         case WM_SIZING: // Sent to a window that the user is resizing
         {
             if (CORE.Window.flags & FLAG_WINDOW_RESIZABLE)
@@ -1784,24 +2842,19 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             // WARNING: Don't trust the docs, they say this message can not be obtained if not calling DefWindowProc()
             // in response to WM_WINDOWPOSCHANGED but looks like when a window is created,
             // this message can be obtained without getting WM_WINDOWPOSCHANGED
-
-#if defined(GRAPHICS_API_OPENGL_SOFTWARE)
-            // WARNING: Waiting two frames before resizing because software-renderer backend is initilized with swInit() later
-            // than InitPlatform(), that triggers WM_SIZE, so avoid crashing
-            if (CORE.Time.frameCounter > 2) HandleWindowResize(hwnd, &platform.appScreenWidth, &platform.appScreenHeight);
-#else
-            // NOTE: This message is only triggered on window creation
             HandleWindowResize(hwnd, &platform.appScreenWidth, &platform.appScreenHeight);
-#endif
+            platform.currentMonitor = GetMonitorIndexFromHWND(hwnd);
             result = 0; // If an application processes WM_SIZE message, it should return zero
         } break;
         case WM_GETMINMAXINFO:
         {
+            UINT dpi = GetDpiForWindowCompat(hwnd);
             DWORD style = MakeWindowStyle(platform.desiredFlags);
-            SIZE maxClientSize = { CORE.Window.screenMax.width, CORE.Window.screenMax.height };
-            SIZE maxWindowSize = CalcWindowSize(96, maxClientSize, style);
-            SIZE minClientSize = { CORE.Window.screenMin.width, CORE.Window.screenMin.height };
-            SIZE minWindowSize = CalcWindowSize(96, minClientSize, style);
+            float clientScale = (CORE.Window.flags & FLAG_WINDOW_HIGHDPI)? ((float)dpi)/96.0f : 1.0f;
+            SIZE maxClientSize = { (LONG)roundf(CORE.Window.screenMax.width*clientScale), (LONG)roundf(CORE.Window.screenMax.height*clientScale) };
+            SIZE maxWindowSize = CalcWindowSize(dpi, maxClientSize, style);
+            SIZE minClientSize = { (LONG)roundf(CORE.Window.screenMin.width*clientScale), (LONG)roundf(CORE.Window.screenMin.height*clientScale) };
+            SIZE minWindowSize = CalcWindowSize(dpi, minClientSize, style);
 
             LPMINMAXINFO lpmmi = (LPMINMAXINFO) lparam;
             lpmmi->ptMaxSize.x = maxWindowSize.cx;
@@ -1818,7 +2871,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                 STYLESTRUCT *ss = (STYLESTRUCT *)lparam;
                 GetStyleChangeFlagOps(CORE.Window.flags, ss, deferredFlags);
 
-                UINT dpi = GetDpiForWindow(hwnd);
+                UINT dpi = GetDpiForWindowCompat(hwnd);
                 // Get client size (framebuffer inside the window)
                 RECT rect = { 0 };
                 GetClientRect(hwnd, &rect);
@@ -1893,13 +2946,19 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                 default: break;
             }
         } break;
-        //case WM_MOVE: break;
+        case WM_MOVE:
+        {
+            CORE.Window.position.x = (int)(short)LOWORD(lparam);
+            CORE.Window.position.y = (int)(short)HIWORD(lparam);
+            platform.currentMonitor = GetMonitorIndexFromHWND(hwnd);
+            result = DefWindowProcW(hwnd, msg, wparam, lparam);
+        } break;
         case WM_WINDOWPOSCHANGED:
         {
             WINDOWPOS *pos = (WINDOWPOS*)lparam;
             if (!(pos->flags & SWP_NOSIZE)) HandleWindowResize(hwnd, &platform.appScreenWidth, &platform.appScreenHeight);
 
-            DefWindowProc(hwnd, msg, wparam, lparam);
+            DefWindowProcW(hwnd, msg, wparam, lparam);
         } break;
         case WM_GETDPISCALEDSIZE:
         {
@@ -1907,54 +2966,90 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             UINT newDpi = (UINT)wparam; // TODO: WARNING: Converting from WPARAM = UINT_PTR
 
             // For the following flag changes, a window resize event should be posted,
-            // TODO: Should it be done after dpi changes?
+            // Keep the pending size when minimized, maximized, or borderless
             if (CORE.Window.flags & FLAG_WINDOW_MINIMIZED) return TRUE;
             if (CORE.Window.flags & FLAG_WINDOW_MAXIMIZED) return TRUE;
             if (CORE.Window.flags & FLAG_BORDERLESS_WINDOWED_MODE) return TRUE;
 
             float dpiScale = ((float)newDpi)/96.0f;
             bool dpiScaling = CORE.Window.flags & FLAG_WINDOW_HIGHDPI;
-            // Get size in pixels from points
+            // Calculate client area in pixels from points
             SIZE desired = {
-                .cx = dpiScaling? (int)((float)platform.appScreenWidth*dpiScale) : platform.appScreenWidth,
-                .cy = dpiScaling? (int)((float)platform.appScreenHeight*dpiScale) : platform.appScreenHeight
+                .cx = dpiScaling? (int)roundf((float)platform.appScreenWidth*dpiScale) : platform.appScreenWidth,
+                .cy = dpiScaling? (int)roundf((float)platform.appScreenHeight*dpiScale) : platform.appScreenHeight
             };
-            inoutSize->cx = desired.cx;
-            inoutSize->cy = desired.cy;
+            // Calculate and set window size, including title and window border
+            *inoutSize = CalcWindowSize(newDpi, desired, MakeWindowStyle(CORE.Window.flags));
 
             result = TRUE;
         } break;
         case WM_DPICHANGED:
         {
             // Get current dpi scale factor
-            float scalex = HIWORD(wparam)/96.0f;
-            float scaley = LOWORD(wparam)/96.0f;
+            //float scalex = LOWORD(wparam)/96.0f;
+            //float scaley = HIWORD(wparam)/96.0f;
 
             RECT *suggestedRect = (RECT *)lparam;
 
             // Never set the window size to anything other than the suggested rect here
             // Doing so can cause a window to stutter between monitors when transitioning between them
-            int result = (int)SetWindowPos(hwnd, NULL,
-                suggestedRect->left, suggestedRect->top,
-                suggestedRect->right - suggestedRect->left,
-                suggestedRect->bottom - suggestedRect->top,
-                SWP_NOZORDER | SWP_NOACTIVATE);
+            if (platform.perMonitorDPIAwareV2)
+            {
+                BOOL succeeded = SetWindowPos(hwnd, NULL,
+                    suggestedRect->left, suggestedRect->top,
+                    suggestedRect->right - suggestedRect->left,
+                    suggestedRect->bottom - suggestedRect->top,
+                    SWP_NOZORDER | SWP_NOACTIVATE);
 
-            if (result == 0) TRACELOG(LOG_ERROR, "Failed to set window position [ERROR: %lu]", GetLastError());
+                if (succeeded == FALSE) TRACELOG(LOG_ERROR, "Failed to set window position [ERROR: %lu]", GetLastError());
+            }
+            else if ((CORE.Window.flags & FLAG_WINDOW_HIGHDPI) && !(CORE.Window.flags & (FLAG_WINDOW_MINIMIZED | FLAG_WINDOW_MAXIMIZED | FLAG_BORDERLESS_WINDOWED_MODE)))
+            {
+                // This code only runs when per-monitor dpi awareness v1 is enabled. v1 doesn't send WM_GETDPISCALEDSIZE and the suggested RECT is subtly wrong (doesn't properly account for the title bar size)
+                // The solution is to manually build a properly sized RECT (and ignore the advice of not using the suggested RECT). This makes a per-monitor v1 process match the behavior of per-monitor v2
+                // To prevent the potential stutter when dragging the window between monitors, the manually sized rect keeps the same center as the suggested RECT
+                RECT windowRect = { 0 };
+                RECT clientRect = { 0 };
+                GetWindowRect(hwnd, &windowRect);
+                GetClientRect(hwnd, &clientRect);
 
-            // TODO: Update screen data, render size, screen scaling, viewport...
+                float dpiScale = ((float)LOWORD(wparam))/96.0f;
+                int width = (int)roundf(platform.appScreenWidth*dpiScale) + (windowRect.right - windowRect.left) - clientRect.right;
+                int height = (int)roundf(platform.appScreenHeight*dpiScale) + (windowRect.bottom - windowRect.top) - clientRect.bottom;
+                int x = suggestedRect->left + ((suggestedRect->right - suggestedRect->left) - width)/2;
+                int y = suggestedRect->top + ((suggestedRect->bottom - suggestedRect->top) - height)/2;
 
+                BOOL succeeded = SetWindowPos(hwnd, NULL, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+
+                if (succeeded == FALSE) TRACELOG(LOG_ERROR, "Failed to set window position [ERROR: %lu]", GetLastError());
+            }
+
+            HandleWindowResize(hwnd, &platform.appScreenWidth, &platform.appScreenHeight);
+
+        } break;
+        case WM_DISPLAYCHANGE:
+        {
+            RefreshMonitors();
+
+            POINT position = { 0, 0 };
+            if (ClientToScreen(hwnd, &position))
+            {
+                CORE.Window.position.x = (int)position.x;
+                CORE.Window.position.y = (int)position.y;
+            }
+
+            result = DefWindowProcW(hwnd, msg, wparam, lparam);
         } break;
         case WM_SETCURSOR:
         {
             // Called when mouse moves, enters/leaves window...
             if (LOWORD(lparam) == HTCLIENT)
             {
-                SetCursor(CORE.Input.Mouse.cursorHidden? NULL : LoadCursorW(NULL, (LPCWSTR)IDC_ARROW));
-                return 0;
+                SetCursor(CORE.Input.Mouse.cursorHidden? NULL : platform.cursorHandle);
+                return TRUE;
             }
 
-            result = DefWindowProc(hwnd, msg, wparam, lparam);
+            result = DefWindowProcW(hwnd, msg, wparam, lparam);
         } break;
         case WM_PAINT:
         {
@@ -1964,12 +3059,12 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                 HDC hdc = BeginPaint(hwnd, &ps);
 
                 // Blit from memory DC to window DC
-                BitBlt(hdc, 0, 0, platform.appScreenWidth, platform.appScreenHeight, platform.hdcmem, 0, 0, SRCCOPY);
+                BitBlt(hdc, 0, 0, CORE.Window.render.width, CORE.Window.render.height, platform.hdcmem, 0, 0, SRCCOPY);
 
                 EndPaint(hwnd, &ps);
             }
             else DefWindowProc(hwnd, msg, wparam, lparam);
-        }
+        } break;
         case WM_INPUT:
         {
             //HandleRawInput(lparam);
@@ -1980,11 +3075,38 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             {
                 CORE.Input.Mouse.currentPosition.x = (float)GET_X_LPARAM(lparam);
                 CORE.Input.Mouse.currentPosition.y = (float)GET_Y_LPARAM(lparam);
-                CORE.Input.Touch.position[0] = CORE.Input.Mouse.currentPosition;
+                CORE.Input.Touch.currentPosition[0] = CORE.Input.Mouse.currentPosition;
+                // NOTE: Movement is only registered while touch point is down, so it never overrides a release
+                if ((CORE.Input.Touch.currentTouchState[0] != 0) &&
+                    (Vector2Distance(CORE.Input.Touch.currentPosition[0], CORE.Input.Touch.previousPosition[0]) > 3.0f))
+                    CORE.Input.Touch.currentTouchState[0] = 2; // ACTION: MOVE
             }
+        } break;
+        case WM_SYSKEYDOWN:
+        {
+            HandleKey(wparam, lparam, 1);
+            // WM_SYSKEYDOWN events should still call DefWindowProc to allow things like alt+F4 to work
+            result = DefWindowProcW(hwnd, msg, wparam, lparam);
+        } break;
+        case WM_SYSKEYUP:
+        {
+            HandleKey(wparam, lparam, 0);
+            result = DefWindowProcW(hwnd, msg, wparam, lparam);
         } break;
         case WM_KEYDOWN: HandleKey(wparam, lparam, 1); break;
         case WM_KEYUP: HandleKey(wparam, lparam, 0); break;
+        case WM_SYSCOMMAND:
+        {
+            if ((wparam & 0xFFF0) == SC_KEYMENU)
+            {
+                // Prevent the window from freezing when pressing Alt or F10
+                result = 0;
+            }
+            else
+            {
+                result = DefWindowProcW(hwnd, msg, wparam, lparam);
+            }
+        } break;
         case WM_LBUTTONDOWN: HandleMouseButton(MOUSE_BUTTON_LEFT, 1); break;
         case WM_LBUTTONUP  : HandleMouseButton(MOUSE_BUTTON_LEFT, 0); break;
         case WM_RBUTTONDOWN: HandleMouseButton(MOUSE_BUTTON_RIGHT, 1); break;
@@ -1997,7 +3119,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             {
                 case XBUTTON1: HandleMouseButton(MOUSE_BUTTON_SIDE, 1); break;
                 case XBUTTON2: HandleMouseButton(MOUSE_BUTTON_EXTRA, 1); break;
-                default: TRACELOG(LOG_WARNING, "TODO: handle ex mouse button DOWN wparam=%u", HIWORD(wparam)); break;
+                default: TRACELOG(LOG_WARNING, "TODO: Handle ex mouse button DOWN [wparam=%u]", HIWORD(wparam)); break;
             }
         } break;
         case WM_XBUTTONUP:
@@ -2006,12 +3128,58 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             {
                 case XBUTTON1: HandleMouseButton(MOUSE_BUTTON_SIDE, 0); break;
                 case XBUTTON2: HandleMouseButton(MOUSE_BUTTON_EXTRA, 0); break;
-                default: TRACELOG(LOG_WARNING, "TODO: handle ex mouse button UP   wparam=%u", HIWORD(wparam)); break;
+                default: TRACELOG(LOG_WARNING, "TODO: Handle ex mouse button UP [wparam=%u]", HIWORD(wparam)); break;
             }
         } break;
-        case WM_MOUSEWHEEL: CORE.Input.Mouse.currentWheelMove.y = ((float)GET_WHEEL_DELTA_WPARAM(wparam))/WHEEL_DELTA; break;
-        case WM_MOUSEHWHEEL: CORE.Input.Mouse.currentWheelMove.x = ((float)GET_WHEEL_DELTA_WPARAM(wparam))/WHEEL_DELTA; break;
+        case WM_MOUSEWHEEL: CORE.Input.Mouse.currentWheelMove.y += ((float)GET_WHEEL_DELTA_WPARAM(wparam))/WHEEL_DELTA; break;
+        // Horizontal wheel movement is inverted to match GLFW
+        case WM_MOUSEHWHEEL: CORE.Input.Mouse.currentWheelMove.x -= ((float)GET_WHEEL_DELTA_WPARAM(wparam))/WHEEL_DELTA; break;
+        case WM_DEVICECHANGE:
+        {
+            // If any HID device is connected, see if it's an XInput-based gamepad
+            DEV_BROADCAST_HDR *dbh = (DEV_BROADCAST_HDR *)lparam;
+            if ((dbh != NULL) && (dbh->dbch_devicetype == DBT_DEVTYP_DEVICEINTERFACE) && (wparam == DBT_DEVICEARRIVAL)) DetectGamepads();
+            result = DefWindowProcW(hwnd, msg, wparam, lparam);
+        } break;
+        // Update keyboard layout
+        case WM_INPUTLANGCHANGE:
+        {
+            UpdateWindowsKeyNames();
+        } break;
+        case WM_DROPFILES:
+        {
+            HDROP hDrop = (HDROP)wparam;
+            
+            // Free previously stored paths
+            for (unsigned int i = 0; i < CORE.Window.dropFileCount; i++) RL_FREE(CORE.Window.dropFilepaths[i]);
+            RL_FREE(CORE.Window.dropFilepaths);
 
+            // Get the number of dropped files
+            CORE.Window.dropFileCount = DragQueryFileW(hDrop, 0xFFFFFFFF, NULL, 0);
+            
+            // Initialize pointers for file paths
+            CORE.Window.dropFilepaths = (char **)RL_CALLOC(CORE.Window.dropFileCount, sizeof(char *));
+            
+            WCHAR wideFilepath[MAX_PATH] = { 0 }; // MAX_PATH = 260 by default
+
+            // Get dropped filenames
+            for (UINT i = 0; i < CORE.Window.dropFileCount; i++)
+            {
+                memset(wideFilepath, 0, MAX_PATH*sizeof(WCHAR));
+                
+                CORE.Window.dropFilepaths[i] = (char *)RL_CALLOC(MAX_FILEPATH_LENGTH, sizeof(char));
+
+                if (DragQueryFileW(hDrop, i, wideFilepath, MAX_PATH))
+                {
+                    // Convert UTF-16 to UTF-8
+                    int filepathLength = WideCharToMultiByte(CP_UTF8, 0, wideFilepath, -1, NULL, 0, NULL, NULL);
+                    if (filepathLength > 0) WideCharToMultiByte(CP_UTF8, 0, wideFilepath, -1, CORE.Window.dropFilepaths[i], filepathLength, NULL, NULL);
+                }
+            }
+
+            // Release the HDROP handle
+            DragFinish(hDrop);
+        } break;
         default: result = DefWindowProcW(hwnd, msg, wparam, lparam); // Message passed directly for execution (default behaviour)
     }
     //------------------------------------------------------------------------------------
@@ -2033,19 +3201,61 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
 // Handle keyboard input event
 static void HandleKey(WPARAM wparam, LPARAM lparam, char state)
 {
-    KeyboardKey key = GetKeyFromWparam(wparam);
+    bool isExtendedKey = ((HIWORD(lparam) & KF_EXTENDED) != 0);
 
-    // TODO: Use scancode?
-    //BYTE scancode = lparam >> 16;
-    //TRACELOG(LOG_INFO, "KEY key=%d vk=%lu scan=%u = %u", key, wparam, scancode, state);
-
-    if (key != KEY_NULL)
+    WORD scancode = LOBYTE(HIWORD(lparam));
+    if (scancode == 0)
     {
-        CORE.Input.Keyboard.currentKeyState[key] = state;
-
-        if ((key == CORE.Input.Keyboard.exitKey) && (state == 1)) CORE.Window.shouldClose = true;
+        // Certain keys don't arrive with a scancode; fall back to virtual key mapping
+        scancode = MapVirtualKeyW((UINT)wparam, MAPVK_VK_TO_VSC);
     }
-    else TRACELOG(LOG_WARNING, "INPUT: Unknown (or currently unhandled) virtual keycode %d (0x%x)", wparam, wparam);
+
+    KeyboardKey key = KEY_NULL;
+    if (isExtendedKey)
+    {
+        unsigned int index = scancode - EXTENDED_KEY_OFFSET;
+        unsigned int arrayLength = sizeof(keyboardKeyFromExtendedScancode)/sizeof(keyboardKeyFromExtendedScancode[0]);
+        if (index < arrayLength) key = keyboardKeyFromExtendedScancode[index];
+    }
+    else
+    {
+        unsigned int arrayLength = sizeof(keyboardKeyFromScancode)/sizeof(keyboardKeyFromScancode[0]);
+        if (scancode < arrayLength) key = keyboardKeyFromScancode[scancode];
+    }
+
+    bool ignoreKey = false;
+    if ((wparam == VK_CONTROL) && !isExtendedKey)
+    {
+        // Pressing AltGr causes Windows to send a fake Left Ctrl message
+        // GLFW does something similar in win32_window.c
+        MSG next = { 0 };
+        LONG time = GetMessageTime();
+
+        if (PeekMessageW(&next, NULL, 0, 0, PM_NOREMOVE))
+        {
+            // If the current message is Left Ctrl (VK_CONTROL) and the next message is AltGr (VK_MENU) with the exact same timestamp,
+            // silently drop the fake control key event
+            bool isNextExtendedKey = ((HIWORD(next.lParam) & KF_EXTENDED) != 0);
+            if ((next.wParam == VK_MENU) && ((LONG)next.time == time) && isNextExtendedKey)
+            {
+                if ((next.message == WM_KEYDOWN) || (next.message == WM_SYSKEYDOWN) ||
+                    (next.message == WM_KEYUP) || (next.message == WM_SYSKEYUP)) ignoreKey = true;
+            }
+        }
+    }
+
+    if (!ignoreKey)
+    {
+        if (key != KEY_NULL)
+        {
+            CORE.Input.Keyboard.currentKeyState[key] = state;
+
+            bool isKeyRepeatEvent = ((HIWORD(lparam) & KF_REPEAT) != 0);
+            if (isKeyRepeatEvent && (state == 1)) CORE.Input.Keyboard.keyRepeatInFrame[key] = 1;
+            if (!isKeyRepeatEvent && (key == CORE.Input.Keyboard.exitKey) && (state == 1)) CORE.Window.shouldClose = true;
+        }
+        else TRACELOG(LOG_WARNING, "INPUT: Unknown (or currently unhandled) virtual keycode %d (0x%x)", wparam, wparam);
+    }
 
     // TODO: Add key to the queue as well?
 }
@@ -2053,9 +3263,41 @@ static void HandleKey(WPARAM wparam, LPARAM lparam, char state)
 // Handle mouse button input event
 static void HandleMouseButton(int button, char state)
 {
+    if (state == 1)
+    {
+        // Capture the mouse on MOUSEDOWN events and no other buttons are pressed
+        bool allMouseButtonsReleased = true;
+        for (unsigned int i = 0; i < MAX_MOUSE_BUTTONS; i++)
+        {
+            if (CORE.Input.Mouse.currentButtonState[i] != 0)
+            {
+                allMouseButtonsReleased = false;
+                break;
+            }
+        }
+
+        if (allMouseButtonsReleased) SetCapture(platform.hwnd);
+    }
+
     // Register current mouse button state
     CORE.Input.Mouse.currentButtonState[button] = state;
     CORE.Input.Touch.currentTouchState[button] = state;
+
+    if (state == 0)
+    {
+        // Release mouse capture when all mouse buttons are released
+        bool allMouseButtonsReleased = true;
+        for (unsigned int i = 0; i < MAX_MOUSE_BUTTONS; i++)
+        {
+            if (CORE.Input.Mouse.currentButtonState[i] != 0)
+            {
+                allMouseButtonsReleased = false;
+                break;
+            }
+        }
+
+        if (allMouseButtonsReleased) ReleaseCapture();
+    }
 }
 
 // Handle raw input event
@@ -2073,9 +3315,9 @@ static void HandleRawInput(LPARAM lparam)
 
     if (input.header.dwType != RIM_TYPEMOUSE) TRACELOG(LOG_ERROR, "WIN32: Unexpected WM_INPUT type %lu", input.header.dwType);
 
-    if (input.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE) TRACELOG(LOG_ERROR, "TODO: handle absolute mouse inputs!");
+    if (input.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE) TRACELOG(LOG_ERROR, "TODO: Handle absolute mouse inputs");
 
-    if (input.data.mouse.usFlags & MOUSE_VIRTUAL_DESKTOP) TRACELOG(LOG_ERROR, "TODO: handle virtual desktop mouse inputs!");
+    if (input.data.mouse.usFlags & MOUSE_VIRTUAL_DESKTOP) TRACELOG(LOG_ERROR, "TODO: Handle virtual desktop mouse inputs");
 
     // Trick to keep the mouse position at (0,0) and instead move
     // the previous position so a proper mouse delta can still be retrieved
@@ -2083,6 +3325,94 @@ static void HandleRawInput(LPARAM lparam)
     //CORE.Input.Mouse.previousPosition.y -= input.data.mouse.lLastY;
     //if (CORE.Input.Mouse.currentPosition.x != 0) abort();
     //if (CORE.Input.Mouse.currentPosition.y != 0) abort();
+}
+
+static void DetectGamepads(void)
+{
+    if (pXInputGetCapabilities == NULL) return;
+
+    for (int i = 0; (i < MAX_GAMEPADS) && (i < XUSER_MAX_COUNT); i++)
+    {
+        if (!CORE.Input.Gamepad.ready[i])
+        {
+            XINPUT_CAPABILITIES capabilities = { 0 };
+            if (pXInputGetCapabilities(i, 0, &capabilities) == ERROR_SUCCESS)
+            {
+                CORE.Input.Gamepad.ready[i] = true;
+
+                if ((capabilities.Flags & XINPUT_CAPS_WIRELESS) != 0) strcpy(CORE.Input.Gamepad.name[i], "Wireless Xbox Controller");
+                else strcpy(CORE.Input.Gamepad.name[i], "Xbox Controller");
+
+                CORE.Input.Gamepad.axisCount[i] = 6;
+                CORE.Input.Gamepad.axisState[i][GAMEPAD_AXIS_LEFT_TRIGGER] = -1.0f;
+                CORE.Input.Gamepad.axisState[i][GAMEPAD_AXIS_RIGHT_TRIGGER] = -1.0f;
+
+                TRACELOG(LOG_INFO, "WIN32: XInput gamepad connected and registered at index %d", i);
+            }
+        }
+    }
+}
+
+// Update key name for a single printable key
+static void UpdateKeyName(int key, int scancode)
+{
+    if (key == 0) return;
+
+    bool printable = (key == KEY_KP_EQUAL) ||
+                     ((key >= KEY_KP_0) && (key <= KEY_KP_ADD)) ||
+                     ((key >= KEY_APOSTROPHE) && (key <= KEY_GRAVE));
+    if (!printable) return;
+
+    BYTE state[256] = { 0 };
+    WCHAR chars[16] = { 0 };
+
+    UINT vk = 0;
+    if ((key >= KEY_KP_0) && (key <= KEY_KP_9)) vk = VK_NUMPAD0 + (key - KEY_KP_0);
+    else if (key == KEY_KP_DECIMAL) vk = VK_DECIMAL;
+    else if (key == KEY_KP_DIVIDE) vk = VK_DIVIDE;
+    else if (key == KEY_KP_MULTIPLY) vk = VK_MULTIPLY;
+    else if (key == KEY_KP_SUBTRACT) vk = VK_SUBTRACT;
+    else if (key == KEY_KP_ADD) vk = VK_ADD;
+    else vk = MapVirtualKeyW((UINT)(scancode & 0xFF), MAPVK_VSC_TO_VK);
+    if (vk == 0) return;
+
+    int length = ToUnicode(vk, (UINT)(scancode & 0xFF), state, chars, 16, 0);
+
+    if (length == -1)
+    {
+        length = ToUnicode(vk, (UINT)(scancode & 0xFF), state, chars, 16, 0);
+    }
+    if (length < 1) return;
+
+    WideCharToMultiByte(CP_UTF8, 0, chars, 1, keyNames[KeySlot(key)], (int)sizeof(keyNames[0]), NULL, NULL);
+}
+
+// Update key names for the current keyboard layout
+static void UpdateWindowsKeyNames(void)
+{
+    memset(keyNames, 0, sizeof(keyNames));
+
+    for (int i = 0; i < (int)(sizeof(keyboardKeyFromScancode)/sizeof(keyboardKeyFromScancode[0])); i++)
+    {
+        UpdateKeyName(keyboardKeyFromScancode[i], i);
+    }
+
+    for (int i = 0; i < (int)(sizeof(keyboardKeyFromExtendedScancode)/sizeof(keyboardKeyFromExtendedScancode[0])); i++)
+    {
+        UpdateKeyName(keyboardKeyFromExtendedScancode[i], 0x100 | (i + EXTENDED_KEY_OFFSET));
+    }
+}
+
+// Get key name slot for printable keys
+// NOTE: Key must be checked against printable ranges before calling
+static int KeySlot(int key)
+{
+    int mappedKey = 73; // KEY_KP_EQUAL
+    
+    if (key <= KEY_GRAVE) mappedKey = (key - KEY_APOSTROPHE); // Maps keys [39-96] to [0-57]
+    else if (key <= KEY_KP_ADD) mappedKey = (58 + key - KEY_KP_0); // Maps keys [320-334] to [58-72]
+
+    return mappedKey; 
 }
 
 // Handle window resizing event
@@ -2095,15 +3425,16 @@ static void HandleWindowResize(HWND hwnd, int *width, int *height)
     GetClientRect(hwnd, &rect);
     SIZE clientSize = { rect.right, rect.bottom };
 
+    if ((CORE.Window.render.width != clientSize.cx) || (CORE.Window.render.height != clientSize.cy)) CORE.Window.resizedLastFrame = true;
+    CORE.Window.render.width = (int)clientSize.cx;
+    CORE.Window.render.height = (int)clientSize.cy;
     CORE.Window.currentFbo.width = (int)clientSize.cx;
     CORE.Window.currentFbo.height = (int)clientSize.cy;
-    SetupViewport(clientSize.cx, clientSize.cy);
 
-    CORE.Window.resizedLastFrame = true;
-    float dpiScale = ((float)GetDpiForWindow(hwnd))/96.0f;
+    float dpiScale = ((float)GetDpiForWindowCompat(hwnd))/96.0f;
     bool highdpi = !!(CORE.Window.flags & FLAG_WINDOW_HIGHDPI);
-    unsigned int screenWidth = highdpi? (unsigned int)(((float)clientSize.cx)/dpiScale) : clientSize.cx;
-    unsigned int screenHeight = highdpi? (unsigned int)(((float)clientSize.cy)/dpiScale) : clientSize.cy;
+    unsigned int screenWidth = highdpi? (unsigned int)roundf(((float)clientSize.cx)/dpiScale) : clientSize.cx;
+    unsigned int screenHeight = highdpi? (unsigned int)roundf(((float)clientSize.cy)/dpiScale) : clientSize.cy;
     CORE.Window.screen.width = screenWidth;
     CORE.Window.screen.height = screenHeight;
 
@@ -2117,9 +3448,11 @@ static void HandleWindowResize(HWND hwnd, int *width, int *height)
     CORE.Window.screenScale = MatrixScale( (float)CORE.Window.render.width/CORE.Window.screen.width,
         (float)CORE.Window.render.height/CORE.Window.screen.height, 1.0f);
 
-#if defined(GRAPHICS_API_OPENGL_SOFTWARE)
-    swResize(clientSize.cx, clientSize.cy);
-#endif
+    if (CORE.Window.flags & FLAG_WINDOW_HIGHDPI)
+    {
+        float mouseScale = 1.0f/dpiScale;
+        CORE.Input.Mouse.scale = (Vector2){ mouseScale, mouseScale };
+    }
 }
 
 // Update window style
@@ -2161,7 +3494,7 @@ static void UpdateWindowStyle(HWND hwnd, unsigned desiredFlags)
 }
 
 // Sanitize flags
-static unsigned SanitizeFlags(int mode, unsigned flags)
+static unsigned SanitizeFlags(unsigned flags)
 {
     if (flags & FLAG_WINDOW_MAXIMIZED)
     {
@@ -2200,14 +3533,8 @@ static unsigned SanitizeFlags(int mode, unsigned flags)
         }
     }
 
-    if (mode == 1)
-    {
-        if ((flags & FLAG_MSAA_4X_HINT) && (!(CORE.Window.flags & FLAG_MSAA_4X_HINT)))
-        {
-            TRACELOG(LOG_WARNING, "WIN32: WINDOW: MSAA can only be configured before window initialization");
-            flags &= ~FLAG_MSAA_4X_HINT;
-        }
-    }
+    // Don't change flags that can't be updated after window initialization
+    flags = (flags & ~FLAG_MASK_NO_UPDATE) | (CORE.Window.flags & FLAG_MASK_NO_UPDATE);
 
     return flags;
 }
@@ -2242,7 +3569,7 @@ static void UpdateFlags(HWND hwnd, unsigned desiredFlags, int width, int height)
         else CORE.Window.flags &= ~FLAG_VSYNC_HINT;
     }
 
-    // TODO: Review all this code...
+    // TODO: Review flags update code
     DWORD previousStyle = 0;
     for (unsigned attempt = 1; ; attempt++)
     {
@@ -2255,11 +3582,11 @@ static void UpdateFlags(HWND hwnd, unsigned desiredFlags, int width, int height)
             if ((FLAG_MASK_REQUIRED & desiredFlags) == (FLAG_MASK_REQUIRED & CORE.Window.flags)) break;
         }
 
-
         if ((attempt > 1) && (previousStyle == MakeWindowStyle(CORE.Window.flags)) && !windowSizeUpdated)
         {
             TRACELOG(LOG_ERROR, "WIN32: WINDOW: UpdateFlags() failed after %u attempt(s) wanted 0x%x but is 0x%x (diff=0x%x)",
                 attempt, desiredFlags, CORE.Window.flags, desiredFlags ^ CORE.Window.flags);
+            break;
         }
 
         previousStyle = MakeWindowStyle(CORE.Window.flags);

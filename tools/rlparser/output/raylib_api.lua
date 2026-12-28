@@ -15,7 +15,7 @@ return {
     {
       name = "RAYLIB_VERSION_MINOR",
       type = "INT",
-      value = 1,
+      value = 5,
       description = ""
     },
     {
@@ -27,7 +27,7 @@ return {
     {
       name = "RAYLIB_VERSION",
       type = "STRING",
-      value = "6.1-dev",
+      value = "6.5-dev",
       description = ""
     },
     {
@@ -769,7 +769,7 @@ return {
         {
           type = "Vector2",
           name = "offset",
-          description = "Camera offset (screen space offset from window origin)"
+          description = "Camera offset (screen space offset from window origin, unscaled by DPI, real pixel size)"
         },
         {
           type = "Vector2",
@@ -1417,8 +1417,8 @@ return {
       description = "Camera type fallback, defaults to Camera3D"
     },
     {
-      type = "Transform",
-      name = "*ModelAnimPose",
+      type = "Transform *",
+      name = "ModelAnimPose",
       description = "Anim pose, an array of Transform[]"
     }
   },
@@ -2875,6 +2875,11 @@ return {
           name = "CUBEMAP_LAYOUT_CROSS_FOUR_BY_THREE",
           value = 4,
           description = "Layout is defined by a 4x3 cross with cubemap faces"
+        },
+        {
+          name = "CUBEMAP_LAYOUT_PANORAMA",
+          value = 5,
+          description = "Layout is defined by a 2:1 equirectangular panorama image"
         }
       }
     },
@@ -3444,6 +3449,14 @@ return {
       returnType = "const char *"
     },
     {
+      name = "SetClipboardImage",
+      description = "Set clipboard image content",
+      returnType = "bool",
+      params = {
+        {type = "Image", name = "image"}
+      }
+    },
+    {
       name = "GetClipboardImage",
       description = "Get clipboard image content",
       returnType = "Image"
@@ -3706,9 +3719,9 @@ return {
     {
       name = "UnloadShader",
       description = "Unload shader from GPU memory (VRAM)",
-      returnType = "void",
+      returnType = "Shader",
       params = {
-        {type = "Shader *", name = "shader"}
+        {type = "Shader", name = "shader"}
       }
     },
     {
@@ -3876,7 +3889,7 @@ return {
     },
     {
       name = "SetConfigFlags",
-      description = "Set up init configuration flags (view FLAGS)",
+      description = "Set init configuration flags (view FLAGS)",
       returnType = "void",
       params = {
         {type = "unsigned int", name = "flags"}
@@ -4120,6 +4133,14 @@ return {
       }
     },
     {
+      name = "IsFileHidden",
+      description = "Check if file path (file or directory) is hidden by OS",
+      returnType = "bool",
+      params = {
+        {type = "const char *", name = "filePath"}
+      }
+    },
+    {
       name = "GetFileLength",
       description = "Get file length in bytes (NOTE: GetFileSize() conflicts with windows.h)",
       returnType = "int",
@@ -4243,7 +4264,7 @@ return {
     },
     {
       name = "LoadDirectoryFilesEx",
-      description = "Load directory filepaths with extension filtering and subdir scan; some filters available: '*.*','FILES*','DIRS*'",
+      description = "Load directory filepaths with extension filtering and subdir scan; some filters available: `*.*`,`FILES*`,`DIRS*`",
       returnType = "FilePathList",
       params = {
         {type = "const char *", name = "basePath"},
@@ -4254,14 +4275,14 @@ return {
     {
       name = "UnloadDirectoryFiles",
       description = "Unload filepaths",
-      returnType = "void",
+      returnType = "FilePathList",
       params = {
         {type = "FilePathList", name = "files"}
       }
     },
     {
       name = "IsFileDropped",
-      description = "Check if file has been dropped into window",
+      description = "Check if a file has been dropped into window",
       returnType = "bool"
     },
     {
@@ -4272,7 +4293,7 @@ return {
     {
       name = "UnloadDroppedFiles",
       description = "Unload dropped filepaths",
-      returnType = "void",
+      returnType = "FilePathList",
       params = {
         {type = "FilePathList", name = "files"}
       }
@@ -4381,9 +4402,9 @@ return {
     {
       name = "UnloadAutomationEventList",
       description = "Unload automation events list from file",
-      returnType = "void",
+      returnType = "AutomationEventList",
       params = {
-        {type = "AutomationEventList *", name = "list"}
+        {type = "AutomationEventList", name = "list"}
       }
     },
     {
@@ -4396,20 +4417,35 @@ return {
       }
     },
     {
+      name = "CurrentAutomationEventList",
+      description = "Set automation event list to record to",
+      returnType = "AutomationEventList"
+    },
+    {
       name = "SetAutomationEventList",
       description = "Set automation event list to record to",
       returnType = "void",
       params = {
-        {type = "AutomationEventList *", name = "list"}
+        {type = "AutomationEventList", name = "list"}
       }
     },
     {
+      name = "ResetAutomationEventBaseFrame",
+      description = "Reset automation event internal base frame to current core frame",
+      returnType = "void"
+    },
+    {
       name = "SetAutomationEventBaseFrame",
-      description = "Set automation event internal base frame to start recording",
+      description = "Set automation event internal base frame",
       returnType = "void",
       params = {
-        {type = "int", name = "frame"}
+        {type = "unsigned int", name = "frame"}
       }
+    },
+    {
+      name = "GetAutomationEventFrame",
+      description = "Get current automation event frame",
+      returnType = "unsigned int"
     },
     {
       name = "StartAutomationEventRecording",
@@ -4419,6 +4455,19 @@ return {
     {
       name = "StopAutomationEventRecording",
       description = "Stop recording automation events",
+      returnType = "void"
+    },
+    {
+      name = "PlayAutomationEventList",
+      description = "Play automation event list",
+      returnType = "void",
+      params = {
+        {type = "AutomationEventList", name = "list"}
+      }
+    },
+    {
+      name = "StopAutomationEventList",
+      description = "Stop playing automation event list",
       returnType = "void"
     },
     {
@@ -4436,7 +4485,7 @@ return {
     },
     {
       name = "IsKeyPressed",
-      description = "Check if key has been pressed once",
+      description = "Check if a key has been pressed once",
       returnType = "bool",
       params = {
         {type = "int", name = "key"}
@@ -4444,7 +4493,7 @@ return {
     },
     {
       name = "IsKeyPressedRepeat",
-      description = "Check if key has been pressed again",
+      description = "Check if a key has been pressed again",
       returnType = "bool",
       params = {
         {type = "int", name = "key"}
@@ -4452,7 +4501,7 @@ return {
     },
     {
       name = "IsKeyDown",
-      description = "Check if key is being pressed",
+      description = "Check if a key is being pressed",
       returnType = "bool",
       params = {
         {type = "int", name = "key"}
@@ -4460,7 +4509,7 @@ return {
     },
     {
       name = "IsKeyReleased",
-      description = "Check if key has been released once",
+      description = "Check if a key has been released once",
       returnType = "bool",
       params = {
         {type = "int", name = "key"}
@@ -4468,7 +4517,7 @@ return {
     },
     {
       name = "IsKeyUp",
-      description = "Check if key is NOT being pressed",
+      description = "Check if a key is NOT being pressed",
       returnType = "bool",
       params = {
         {type = "int", name = "key"}
@@ -4962,6 +5011,18 @@ return {
       }
     },
     {
+      name = "DrawTriangleLinesEx",
+      description = "Draw triangle outline with line thickness, counter-clockwise vertex order",
+      returnType = "void",
+      params = {
+        {type = "Vector2", name = "v1"},
+        {type = "Vector2", name = "v2"},
+        {type = "Vector2", name = "v3"},
+        {type = "float", name = "thick"},
+        {type = "Color", name = "color"}
+      }
+    },
+    {
       name = "DrawTriangleFan",
       description = "Draw a triangle fan defined by points (first vertex is the center)",
       returnType = "void",
@@ -5213,6 +5274,20 @@ return {
       }
     },
     {
+      name = "DrawCircleSectorLinesEx",
+      description = "Draw circle sector outline with thickness",
+      returnType = "void",
+      params = {
+        {type = "Vector2", name = "center"},
+        {type = "float", name = "radius"},
+        {type = "float", name = "startAngle"},
+        {type = "float", name = "endAngle"},
+        {type = "int", name = "segments"},
+        {type = "float", name = "thick"},
+        {type = "Color", name = "color"}
+      }
+    },
+    {
       name = "DrawCircleLines",
       description = "Draw circle outline",
       returnType = "void",
@@ -5291,6 +5366,18 @@ return {
       }
     },
     {
+      name = "DrawEllipseLinesEx",
+      description = "Draw ellipse outline with line thickness",
+      returnType = "void",
+      params = {
+        {type = "Vector2", name = "center"},
+        {type = "float", name = "radiusH"},
+        {type = "float", name = "radiusV"},
+        {type = "float", name = "thick"},
+        {type = "Color", name = "color"}
+      }
+    },
+    {
       name = "DrawRing",
       description = "Draw ring",
       returnType = "void",
@@ -5315,6 +5402,21 @@ return {
         {type = "float", name = "startAngle"},
         {type = "float", name = "endAngle"},
         {type = "int", name = "segments"},
+        {type = "Color", name = "color"}
+      }
+    },
+    {
+      name = "DrawRingLinesEx",
+      description = "Draw ring outline with line thickness",
+      returnType = "void",
+      params = {
+        {type = "Vector2", name = "center"},
+        {type = "float", name = "innerRadius"},
+        {type = "float", name = "outerRadius"},
+        {type = "float", name = "startAngle"},
+        {type = "float", name = "endAngle"},
+        {type = "int", name = "segments"},
+        {type = "float", name = "thick"},
         {type = "Color", name = "color"}
       }
     },
@@ -5688,9 +5790,9 @@ return {
     {
       name = "UnloadImage",
       description = "Unload image from CPU memory (RAM)",
-      returnType = "void",
+      returnType = "Image",
       params = {
-        {type = "Image *", name = "image"}
+        {type = "Image", name = "image"}
       }
     },
     {
@@ -5820,6 +5922,106 @@ return {
         {type = "int", name = "width"},
         {type = "int", name = "height"},
         {type = "const char *", name = "text"}
+      }
+    },
+    {
+      name = "StbPerlinNoise3",
+      description = "",
+      returnType = "float",
+      params = {
+        {type = "float", name = "x"},
+        {type = "float", name = "y"},
+        {type = "float", name = "z"},
+        {type = "int", name = "xWrap"},
+        {type = "int", name = "yWrap"},
+        {type = "int", name = "zWrap"}
+      }
+    },
+    {
+      name = "StbPerlinNoise3Seed",
+      description = "",
+      returnType = "float",
+      params = {
+        {type = "float", name = "x"},
+        {type = "float", name = "y"},
+        {type = "float", name = "z"},
+        {type = "int", name = "xWrap"},
+        {type = "int", name = "yWrap"},
+        {type = "int", name = "zWrap"},
+        {type = "int", name = "seed"}
+      }
+    },
+    {
+      name = "StbPerlinRidgeNoise3",
+      description = "",
+      returnType = "float",
+      params = {
+        {type = "float", name = "x"},
+        {type = "float", name = "y"},
+        {type = "float", name = "z"},
+        {type = "float", name = "lacunarity"},
+        {type = "float", name = "gain"},
+        {type = "float", name = "offset"},
+        {type = "int", name = "octaves"}
+      }
+    },
+    {
+      name = "StbPerlinFbmNoise3",
+      description = "",
+      returnType = "float",
+      params = {
+        {type = "float", name = "x"},
+        {type = "float", name = "y"},
+        {type = "float", name = "z"},
+        {type = "float", name = "lacunarity"},
+        {type = "float", name = "gain"},
+        {type = "int", name = "octaves"}
+      }
+    },
+    {
+      name = "StbPerlinTurbulenceNoise3",
+      description = "",
+      returnType = "float",
+      params = {
+        {type = "float", name = "x"},
+        {type = "float", name = "y"},
+        {type = "float", name = "z"},
+        {type = "float", name = "lacunarity"},
+        {type = "float", name = "gain"},
+        {type = "int", name = "octaves"}
+      }
+    },
+    {
+      name = "StbPerlinNoise3WrapNonpow2",
+      description = "",
+      returnType = "float",
+      params = {
+        {type = "float", name = "x"},
+        {type = "float", name = "y"},
+        {type = "float", name = "z"},
+        {type = "int", name = "xWrap"},
+        {type = "int", name = "yWrap"},
+        {type = "int", name = "zWrap"},
+        {type = "unsigned char", name = "seed"}
+      }
+    },
+    {
+      name = "GenPerlinNoise2",
+      description = "",
+      returnType = "float",
+      params = {
+        {type = "float", name = "x"},
+        {type = "float", name = "y"}
+      }
+    },
+    {
+      name = "GenPerlinNoise3",
+      description = "",
+      returnType = "float",
+      params = {
+        {type = "float", name = "x"},
+        {type = "float", name = "y"},
+        {type = "float", name = "z"}
       }
     },
     {
@@ -6559,8 +6761,18 @@ return {
       }
     },
     {
+      name = "LoadRenderTextureEx",
+      description = "Load texture for rendering (framebuffer), with specific format",
+      returnType = "RenderTexture2D",
+      params = {
+        {type = "int", name = "width"},
+        {type = "int", name = "height"},
+        {type = "int", name = "format"}
+      }
+    },
+    {
       name = "IsTextureValid",
-      description = "Check if texture is valid (loaded in GPU)",
+      description = "Check if a texture is valid (loaded in GPU)",
       returnType = "bool",
       params = {
         {type = "Texture2D", name = "texture"}
@@ -6569,14 +6781,14 @@ return {
     {
       name = "UnloadTexture",
       description = "Unload texture from GPU memory (VRAM)",
-      returnType = "void",
+      returnType = "Texture2D",
       params = {
-        {type = "Texture2D *", name = "texture"}
+        {type = "Texture2D", name = "texture"}
       }
     },
     {
       name = "IsRenderTextureValid",
-      description = "Check if render texture is valid (loaded in GPU)",
+      description = "Check if a render texture is valid (loaded in GPU)",
       returnType = "bool",
       params = {
         {type = "RenderTexture2D", name = "target"}
@@ -6585,9 +6797,9 @@ return {
     {
       name = "UnloadRenderTexture",
       description = "Unload render texture from GPU memory (VRAM)",
-      returnType = "void",
+      returnType = "RenderTexture2D",
       params = {
-        {type = "RenderTexture2D *", name = "target"}
+        {type = "RenderTexture2D", name = "target"}
       }
     },
     {
@@ -6658,7 +6870,7 @@ return {
     },
     {
       name = "DrawTextureEx",
-      description = "Draw a Texture2D with rotation and scale",
+      description = "Draw a Texture2D with extended parameters",
       returnType = "void",
       params = {
         {type = "Texture2D", name = "texture"},
@@ -6674,19 +6886,19 @@ return {
       returnType = "void",
       params = {
         {type = "Texture2D", name = "texture"},
-        {type = "Rectangle", name = "rec"},
+        {type = "Rectangle", name = "source"},
         {type = "Vector2", name = "position"},
         {type = "Color", name = "tint"}
       }
     },
     {
       name = "DrawTexturePro",
-      description = "Draw a part of a texture defined by a source rectangle to destination rectangle, with scaling and rotation",
+      description = "Draw a part of a texture defined by a rectangle with 'pro' parameters",
       returnType = "void",
       params = {
         {type = "Texture2D", name = "texture"},
-        {type = "Rectangle", name = "srcrec"},
-        {type = "Rectangle", name = "dstrec"},
+        {type = "Rectangle", name = "source"},
+        {type = "Rectangle", name = "dest"},
         {type = "Vector2", name = "origin"},
         {type = "float", name = "rotation"},
         {type = "Color", name = "tint"}
@@ -6713,7 +6925,7 @@ return {
       params = {
         {type = "Texture2D", name = "texture"},
         {type = "NPatchInfo", name = "nPatchInfo"},
-        {type = "Rectangle", name = "dstrec"},
+        {type = "Rectangle", name = "dest"},
         {type = "Vector2", name = "origin"},
         {type = "float", name = "rotation"},
         {type = "Color", name = "tint"}
@@ -6957,7 +7169,7 @@ return {
     {
       name = "UnloadFontData",
       description = "Unload font chars info data (RAM)",
-      returnType = "void",
+      returnType = "GlyphInfo*",
       params = {
         {type = "GlyphInfo *", name = "glyphs"},
         {type = "int", name = "glyphCount"}
@@ -6966,9 +7178,9 @@ return {
     {
       name = "UnloadFont",
       description = "Unload font from GPU memory (VRAM)",
-      returnType = "void",
+      returnType = "Font",
       params = {
-        {type = "Font *", name = "font"}
+        {type = "Font", name = "font"}
       }
     },
     {
@@ -7711,7 +7923,7 @@ return {
     },
     {
       name = "IsModelValid",
-      description = "Check if model is valid (loaded in GPU, VAO/VBOs)",
+      description = "Check if a model is valid (loaded in GPU, VAO/VBOs)",
       returnType = "bool",
       params = {
         {type = "Model", name = "model"}
@@ -7720,9 +7932,9 @@ return {
     {
       name = "UnloadModel",
       description = "Unload model (including meshes) from memory (RAM and/or VRAM)",
-      returnType = "void",
+      returnType = "Model",
       params = {
-        {type = "Model *", name = "model"}
+        {type = "Model", name = "model"}
       }
     },
     {
@@ -7855,9 +8067,9 @@ return {
     {
       name = "UnloadMesh",
       description = "Unload mesh data from CPU and GPU",
-      returnType = "void",
+      returnType = "Mesh",
       params = {
-        {type = "Mesh *", name = "mesh"}
+        {type = "Mesh", name = "mesh"}
       }
     },
     {
@@ -8041,7 +8253,7 @@ return {
     },
     {
       name = "IsMaterialValid",
-      description = "Check if material is valid (shader assigned, map textures loaded in GPU)",
+      description = "Check if a material is valid (shader assigned, map textures loaded in GPU)",
       returnType = "bool",
       params = {
         {type = "Material", name = "material"}
@@ -8050,9 +8262,9 @@ return {
     {
       name = "UnloadMaterial",
       description = "Unload material from GPU memory (VRAM)",
-      returnType = "void",
+      returnType = "Material",
       params = {
-        {type = "Material *", name = "material"}
+        {type = "Material", name = "material"}
       }
     },
     {
@@ -8110,7 +8322,7 @@ return {
     {
       name = "UnloadModelAnimations",
       description = "Unload animation array data",
-      returnType = "void",
+      returnType = "ModelAnimation*",
       params = {
         {type = "ModelAnimation *", name = "animations"},
         {type = "int", name = "animCount"}
@@ -8306,25 +8518,25 @@ return {
     {
       name = "UnloadWave",
       description = "Unload wave data",
-      returnType = "void",
+      returnType = "Wave",
       params = {
-        {type = "Wave *", name = "wave"}
+        {type = "Wave", name = "wave"}
       }
     },
     {
       name = "UnloadSound",
       description = "Unload sound",
-      returnType = "void",
+      returnType = "Sound",
       params = {
-        {type = "Sound *", name = "sound"}
+        {type = "Sound", name = "sound"}
       }
     },
     {
       name = "UnloadSoundAlias",
       description = "Unload sound alias (does not deallocate sample data)",
-      returnType = "void",
+      returnType = "Sound",
       params = {
-        {type = "Sound *", name = "alias"}
+        {type = "Sound", name = "alias"}
       }
     },
     {
@@ -8477,7 +8689,7 @@ return {
     },
     {
       name = "IsMusicValid",
-      description = "Check if music stream is valid (context and buffers initialized)",
+      description = "Check if a music stream is valid (context and buffers initialized)",
       returnType = "bool",
       params = {
         {type = "Music", name = "music"}
@@ -8486,9 +8698,9 @@ return {
     {
       name = "UnloadMusicStream",
       description = "Unload music stream",
-      returnType = "void",
+      returnType = "Music",
       params = {
-        {type = "Music *", name = "music"}
+        {type = "Music", name = "music"}
       }
     },
     {
@@ -8612,9 +8824,9 @@ return {
     {
       name = "UnloadAudioStream",
       description = "Unload audio stream and free memory",
-      returnType = "void",
+      returnType = "AudioStream",
       params = {
-        {type = "AudioStream *", name = "stream"}
+        {type = "AudioStream", name = "stream"}
       }
     },
     {

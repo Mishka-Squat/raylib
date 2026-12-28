@@ -72,10 +72,6 @@
     // Include pseudo-random numbers generator (rprand.h), based on Xoshiro128** and SplitMix64
     #define SUPPORT_RPRAND_GENERATOR        1
 #endif
-#ifndef SUPPORT_MOUSE_GESTURES
-    // Mouse gestures are directly mapped like touches and processed by the gestures system
-    #define SUPPORT_MOUSE_GESTURES          1
-#endif
 #ifndef SUPPORT_SSH_KEYBOARD_RPI
     // Reconfigure standard input to receive key inputs, works with SSH connection
     #define SUPPORT_SSH_KEYBOARD_RPI        1
@@ -113,16 +109,6 @@
     // By default EndDrawing() does this job: draws everything + SwapScreenBuffer() + manage frame timing + PollInputEvents()
     // Enabling this flag allows manual control of the frame processes, use at your own risk
     #define SUPPORT_CUSTOM_FRAME_CONTROL    0       // Disabled by default
-#endif
-#ifndef SUPPORT_CLIPBOARD_IMAGE
-    // Support for clipboard image loading
-    // NOTE: Only working on SDL3, GLFW (Windows) and RGFW (Windows)
-    // WARNING: It requires support for some additional flags:
-    //  - SUPPORT_MODULE_RTEXTURES
-    //  - SUPPORT_FILEFORMAT_BMP (Windows clipboard)
-    //  - SUPPORT_FILEFORMAT_PNG (Wayland clipboard)
-    //  - SUPPORT_FILEFORMAT_JPG
-    #define SUPPORT_CLIPBOARD_IMAGE         1
 #endif
 
 // rcore: Configuration values
@@ -329,8 +315,10 @@
     #define SUPPORT_MESH_GENERATION     1
 #endif
 #ifndef SUPPORT_GPU_SKINNING
-    // GPU skinning disabled by default, some GPUs do not support more than 8 VBOs
-    #define SUPPORT_GPU_SKINNING        0
+    // GPU skinning enabled by default for GL3.3+,
+    // NOTE: Some GPUs do not support more than 8 VBOs it may need to be disabled
+    // if there are some issues loading animated models
+    #define SUPPORT_GPU_SKINNING        1
 #endif
 
 //------------------------------------------------------------------------------------
@@ -360,7 +348,7 @@
 #endif
 
 // raudio: Configuration values
-// NOTE: Below values are already defined inside [rlgl.h] so there is no need to be
+// NOTE: Below values are already defined inside [raudio.c] so there is no need to be
 // redefined here, in case it must be done, uncomment the required line and update
 // the value; it can also be done on compilation with -DVALUE_TO_REDEFINE=128
 //------------------------------------------------------------------------------------

@@ -157,6 +157,7 @@ typedef struct tagBITMAPINFOHEADER {
 #endif
 
 #define MA_MALLOC RL_MALLOC
+#define MA_REALLOC RL_REALLOC
 #define MA_FREE RL_FREE
 
 #define MA_NO_JACK
@@ -436,9 +437,9 @@ static const char *GetFileExtension(const char *fileName);          // Get point
 static const char *GetFileName(const char *filePath);               // Get pointer to filename for a path string
 static const char *GetFileNameWithoutExt(const char *filePath);     // Get filename string without extension (uses static string)
 
-static unsigned char *LoadFileData(const char *fileName, int *dataSize);    // Load file data as byte array (read)
-static void UnloadFileData(unsigned char *data);                     // Unload file data allocated by LoadFileData()
-static bool SaveFileData(const char *fileName, void *data, int dataSize);   // Save data to file from byte array (write)
+static unsigned char *LoadFileData(const char *fileName, int *dataSize); // Load file data as byte array (read)
+static void UnloadFileData(unsigned char *data);                    // Unload file data allocated by LoadFileData()
+static bool SaveFileData(const char *fileName, void *data, int dataSize); // Save data to file from byte array (write)
 static bool SaveFileText(const char *fileName, char *text);         // Save text data to file (write), string must be '\0' terminated
 #endif
 
@@ -536,8 +537,9 @@ void CloseAudioDevice(void)
 {
     if (AUDIO.System.isReady)
     {
-        ma_mutex_uninit(&AUDIO.System.lock);
+        // Stop the device first (joins the callback thread) before destroying the mutex it locks
         ma_device_uninit(&AUDIO.System.device);
+        ma_mutex_uninit(&AUDIO.System.lock);
         ma_context_uninit(&AUDIO.System.context);
 
         AUDIO.System.isReady = false;
@@ -578,12 +580,6 @@ float GetMasterVolume(void)
 AudioBuffer *LoadAudioBuffer(ma_format format, ma_uint32 channels, ma_uint32 sampleRate, ma_uint32 sizeInFrames, int usage)
 {
     AudioBuffer *audioBuffer = (AudioBuffer *)RL_CALLOC(1, sizeof(AudioBuffer));
-
-    if (audioBuffer == NULL)
-    {
-        TRACELOG(LOG_WARNING, "AUDIO: Failed to allocate memory for buffer");
-        return NULL;
-    }
 
     if (sizeInFrames > 0) audioBuffer->data = (unsigned char *)RL_CALLOC(sizeInFrames*channels*ma_get_bytes_per_sample(format), 1);
 
@@ -792,6 +788,7 @@ void UntrackAudioBuffer(AudioBuffer *buffer)
 //----------------------------------------------------------------------------------
 
 // Load wave data from file
+// NOTE: Dependant on [rcore]: LoadFileData(), GetFileExtension()
 Wave LoadWave(const char *fileName)
 {
     Wave wave = { 0 };
@@ -809,10 +806,13 @@ Wave LoadWave(const char *fileName)
 }
 
 // Load wave from memory buffer, fileType refers to extension: i.e. ".wav"
-// WARNING: File extension must be provided in lower-case
 Wave LoadWaveFromMemory(const char *fileType, const unsigned char *fileData, int dataSize)
 {
     Wave wave = { 0 };
+
+    // Security checks for input data
+    if ((fileData == NULL) || (dataSize <= 0)) { TRACELOG(LOG_WARNING, "WAVE: Invalid file data"); return wave; }
+    if (fileType == NULL) { TRACELOG(LOG_WARNING, "WAVE: Missing file extension"); return wave; }
 
     if (false) { }
 #if SUPPORT_FILEFORMAT_WAV
@@ -825,12 +825,10 @@ Wave LoadWaveFromMemory(const char *fileType, const unsigned char *fileData, int
         {
             wave.frameCount = (unsigned int)wav.totalPCMFrameCount;
             wave.sampleRate = wav.sampleRate;
-            wave.sampleSize = 16;
+            wave.sampleSize = wav.bitsPerSample;
             wave.channels = wav.channels;
-            wave.data = (short *)RL_CALLOC((size_t)wave.frameCount*wave.channels, sizeof(short));
-
-            // NOTE: Forcing conversion to 16bit sample size on reading
-            drwav_read_pcm_frames_s16(&wav, wave.frameCount, (drwav_int16 *)wave.data);
+            wave.data = RL_CALLOC((size_t)wave.frameCount*wave.channels*wave.sampleSize/8, 1);
+            drwav_read_pcm_frames(&wav, wave.frameCount, (drwav_int16 *)wave.data);
         }
         else TRACELOG(LOG_WARNING, "WAVE: Failed to load WAV data");
 
@@ -849,7 +847,7 @@ Wave LoadWaveFromMemory(const char *fileType, const unsigned char *fileData, int
             wave.sampleRate = info.sample_rate;
             wave.sampleSize = 16;       // By default, ogg data is 16 bit per sample (short)
             wave.channels = info.channels;
-            wave.frameCount = (unsigned int)stb_vorbis_stream_length_in_samples(oggData);  // NOTE: It returns frames!
+            wave.frameCount = stb_vorbis_stream_length_in_samples(oggData);  // NOTE: It returns frames!
             wave.data = (short *)RL_CALLOC(wave.frameCount*wave.channels, sizeof(short));
 
             // NOTE: Get the number of samples to process (be careful! asking for number of shorts, not bytes!)
@@ -992,7 +990,7 @@ Sound LoadSoundAlias(Sound source)
 {
     Sound sound = { 0 };
 
-    if (source.stream.buffer->data != NULL)
+    if ((source.stream.buffer != NULL) && (source.stream.buffer->data != NULL))
     {
         AudioBuffer *audioBuffer = LoadAudioBuffer(AUDIO_DEVICE_FORMAT, AUDIO_DEVICE_CHANNELS, AUDIO.System.device.sampleRate, 0, AUDIO_BUFFER_USAGE_STATIC);
 
@@ -1076,6 +1074,7 @@ void UpdateSound(Sound sound, const void *data, int frameCount)
 }
 
 // Export wave data to file
+// NOTE: Dependant on [rcore]: SaveFileData(), IsFileExtension()
 bool ExportWave(Wave wave, const char *fileName)
 {
     bool result = false;
@@ -1095,11 +1094,11 @@ bool ExportWave(Wave wave, const char *fileName)
 
         void *fileData = NULL;
         size_t fileDataSize = 0;
-        result = drwav_init_memory_write(&wav, &fileData, &fileDataSize, &format, NULL);
-        if (result) result = (int)drwav_write_pcm_frames(&wav, wave.frameCount, wave.data);
-        drwav_result result = drwav_uninit(&wav);
+        drwav_init_memory_write(&wav, &fileData, &fileDataSize, &format, NULL);
+        drwav_write_pcm_frames(&wav, wave.frameCount, wave.data);
+        drwav_uninit(&wav);
 
-        if (result == DRWAV_SUCCESS) result = SaveFileData(fileName, (unsigned char *)fileData, (unsigned int)fileDataSize);
+        result = SaveFileData(fileName, (unsigned char *)fileData, (unsigned int)fileDataSize);
 
         drwav_free(fileData, NULL);
     }
@@ -1109,13 +1108,17 @@ bool ExportWave(Wave wave, const char *fileName)
     {
         if (wave.sampleSize == 16)
         {
-            qoa_desc qoa = { 0 };
-            qoa.channels = wave.channels;
-            qoa.samplerate = wave.sampleRate;
-            qoa.samples = wave.frameCount;
+            qoa_desc desc = { 0 };
+            desc.channels = wave.channels;
+            desc.samplerate = wave.sampleRate;
+            desc.samples = wave.frameCount;
 
-            int bytesWritten = qoa_write(fileName, (const short *)wave.data, &qoa);
-            if (bytesWritten > 0) result = true;
+            unsigned int qoaDataSize = 0;
+            void *qoaData = qoa_encode((const short *)wave.data, &desc, &qoaDataSize);
+
+            result = SaveFileData(fileName, qoaData, qoaDataSize);
+
+            RL_FREE(qoaData);
         }
         else TRACELOG(LOG_WARNING, "AUDIO: Wave data must be 16 bit per sample for QOA format export");
     }
@@ -1134,6 +1137,7 @@ bool ExportWave(Wave wave, const char *fileName)
 }
 
 // Export wave sample data to code (.h)
+// NOTE: Dependant on [rcore]: SaveFileText()
 bool ExportWaveAsCode(Wave wave, const char *fileName)
 {
     bool result = false;
@@ -1270,6 +1274,7 @@ void WaveFormat(Wave *wave, int sampleRate, int sampleSize, int channels)
     void *data = RL_CALLOC(frameCount*channels*(sampleSize/8), 1);
 
     frameCount = (ma_uint32)ma_convert_frames(data, frameCount, formatOut, channels, sampleRate, wave->data, frameCountIn, formatIn, wave->channels, wave->sampleRate);
+
     if (frameCount == 0)
     {
         RL_FREE(data);
@@ -1289,22 +1294,16 @@ void WaveFormat(Wave *wave, int sampleRate, int sampleSize, int channels)
 // Copy a wave to a new wave
 Wave WaveCopy(Wave wave)
 {
-    Wave newWave = { 0 };
+    Wave copy = { 0 };
 
-    newWave.data = RL_MALLOC(wave.frameCount*wave.channels*wave.sampleSize/8);
+    copy.data = RL_CALLOC(wave.frameCount*wave.channels*wave.sampleSize/8, 1);
+    memcpy(copy.data, wave.data, wave.frameCount*wave.channels*wave.sampleSize/8);
+    copy.frameCount = wave.frameCount;
+    copy.sampleRate = wave.sampleRate;
+    copy.sampleSize = wave.sampleSize;
+    copy.channels = wave.channels;
 
-    if (newWave.data != NULL)
-    {
-        // NOTE: Size must be provided in bytes
-        memcpy(newWave.data, wave.data, wave.frameCount*wave.channels*wave.sampleSize/8);
-
-        newWave.frameCount = wave.frameCount;
-        newWave.sampleRate = wave.sampleRate;
-        newWave.sampleSize = wave.sampleSize;
-        newWave.channels = wave.channels;
-    }
-
-    return newWave;
+    return copy;
 }
 
 // Crop a wave to defined frames range
@@ -1315,7 +1314,7 @@ void WaveCrop(Wave *wave, int initFrame, int finalFrame)
     {
         int frameCount = finalFrame - initFrame;
 
-        void *data = RL_MALLOC(frameCount*wave->channels*wave->sampleSize/8);
+        void *data = RL_CALLOC(frameCount*wave->channels*wave->sampleSize/8, 1);
 
         memcpy(data, (unsigned char *)wave->data + (initFrame*wave->channels*wave->sampleSize/8), frameCount*wave->channels*wave->sampleSize/8);
 
@@ -1331,7 +1330,7 @@ void WaveCrop(Wave *wave, int initFrame, int finalFrame)
 // NOTE 2: Sample data allocated should be freed with UnloadWaveSamples()
 float *LoadWaveSamples(Wave wave)
 {
-    float *samples = (float *)RL_MALLOC(wave.frameCount*wave.channels*sizeof(float));
+    float *samples = (float *)RL_CALLOC(wave.frameCount*wave.channels*sizeof(float), 1);
 
     // NOTE: sampleCount is the total number of interlaced samples (including channels)
 
@@ -1402,7 +1401,7 @@ Music LoadMusicStream(const char *fileName)
             music.stream = LoadAudioStream(info.sample_rate, 16, info.channels);
 
             // WARNING: It seems this function returns length in frames, not samples, so multiply by channels
-            music.frameCount = (unsigned int)stb_vorbis_stream_length_in_samples((stb_vorbis *)music.ctxData);
+            music.frameCount = stb_vorbis_stream_length_in_samples((stb_vorbis *)music.ctxData);
             music.looping = true; // Looping enabled by default
             musicLoaded = true;
         }
@@ -1553,12 +1552,15 @@ Music LoadMusicStreamFromMemory(const char *fileType, const unsigned char *data,
     Music music = { 0 };
     bool musicLoaded = false;
 
+    // Security checks for input data
+    if ((data == NULL) || (dataSize <= 0)) { TRACELOG(LOG_WARNING, "MUSIC: Invalid file data"); return music; }
+    if (fileType == NULL) { TRACELOG(LOG_WARNING, "MUSIC: Missing file extension"); return music; }
+
     if (false) { }
 #if SUPPORT_FILEFORMAT_WAV
     else if ((strcmp(fileType, ".wav") == 0) || (strcmp(fileType, ".WAV") == 0))
     {
         drwav *ctxWav = (drwav *)RL_CALLOC(1, sizeof(drwav));
-
         bool success = drwav_init_memory(ctxWav, (const void *)data, dataSize, NULL);
 
         if (success)
@@ -1584,7 +1586,7 @@ Music LoadMusicStreamFromMemory(const char *fileType, const unsigned char *data,
     else if ((strcmp(fileType, ".ogg") == 0) || (strcmp(fileType, ".OGG") == 0))
     {
         // Open ogg audio stream
-        stb_vorbis *ctxOgg = stb_vorbis_open_memory((const unsigned char *)data, dataSize, NULL, NULL);
+        stb_vorbis *ctxOgg = stb_vorbis_open_memory(data, dataSize, NULL, NULL);
 
         if (ctxOgg != NULL)
         {
@@ -1596,7 +1598,7 @@ Music LoadMusicStreamFromMemory(const char *fileType, const unsigned char *data,
             music.stream = LoadAudioStream(info.sample_rate, 16, info.channels);
 
             // WARNING: It seems this function returns length in frames, not samples, so multiply by channels
-            music.frameCount = (unsigned int)stb_vorbis_stream_length_in_samples((stb_vorbis *)music.ctxData);
+            music.frameCount = stb_vorbis_stream_length_in_samples((stb_vorbis *)music.ctxData);
             music.looping = true;   // Looping enabled by default
             musicLoaded = true;
         }
@@ -1706,22 +1708,17 @@ Music LoadMusicStreamFromMemory(const char *fileType, const unsigned char *data,
 #if SUPPORT_FILEFORMAT_MOD
     else if ((strcmp(fileType, ".mod") == 0) || (strcmp(fileType, ".MOD") == 0))
     {
-        jar_mod_context_t *ctxMod = (jar_mod_context_t *)RL_MALLOC(sizeof(jar_mod_context_t));
         int result = 0;
-
+        jar_mod_context_t *ctxMod = (jar_mod_context_t *)RL_CALLOC(1, sizeof(jar_mod_context_t));
         jar_mod_init(ctxMod);
 
-        // Copy data to allocated memory for default UnloadMusicStream
-        unsigned char *newData = (unsigned char *)RL_MALLOC(dataSize);
-        for (int i = 0; i < dataSize; i++) newData[i] = data[i];
+        // Load XM file data from memory buffer
+        unsigned char *newData = (unsigned char *)RL_CALLOC(dataSize, 1);
+        memcpy(newData, data, dataSize);
 
-        // Memory loaded version for jar_mod_load_file()
-        if (dataSize && (dataSize < 32*1024*1024))
-        {
-            ctxMod->modfilesize = dataSize;
-            ctxMod->modfile = newData;
-            if (jar_mod_load(ctxMod, (void *)ctxMod->modfile, dataSize)) result = dataSize;
-        }
+        ctxMod->modfile = newData;
+        ctxMod->modfilesize = dataSize;
+        if (jar_mod_load(ctxMod, (void *)ctxMod->modfile, dataSize)) result = dataSize;
 
         if (result > 0)
         {
@@ -2102,31 +2099,18 @@ float GetMusicTimePlayed(Music music)
     float secondsPlayed = 0.0f;
     if (music.stream.buffer != NULL)
     {
-#if SUPPORT_FILEFORMAT_XM
-        if (music.ctxType == MUSIC_MODULE_XM)
-        {
-            uint64_t framesPlayed = 0;
-
-            jar_xm_get_position((jar_xm_context_t *)music.ctxData, NULL, NULL, NULL, &framesPlayed);
-            secondsPlayed = (float)framesPlayed/music.stream.sampleRate;
-        }
-        else
-#endif
-        {
-            ma_mutex_lock(&AUDIO.System.lock);
-            //ma_uint32 frameSizeInBytes = ma_get_bytes_per_sample(music.stream.buffer->dsp.formatConverterIn.config.formatIn)*music.stream.buffer->dsp.formatConverterIn.config.channels;
-            int framesProcessed = (int)music.stream.buffer->framesProcessed;
-            int subBufferSize = (int)music.stream.buffer->sizeInFrames/2;
-            int framesInFirstBuffer = music.stream.buffer->isSubBufferProcessed[0]? 0 : subBufferSize;
-            int framesInSecondBuffer = music.stream.buffer->isSubBufferProcessed[1]? 0 : subBufferSize;
-            int framesInBuffers = framesInFirstBuffer + framesInSecondBuffer;
-            if (((unsigned int)framesInBuffers > music.frameCount) && !music.looping) framesInBuffers = music.frameCount;
-            int framesSentToMix = music.stream.buffer->frameCursorPos%subBufferSize;
-            int framesPlayed = (framesProcessed - framesInBuffers + framesSentToMix)%(int)music.frameCount;
-            if (framesPlayed < 0) framesPlayed += music.frameCount;
-            secondsPlayed = (float)framesPlayed/music.stream.sampleRate;
-            ma_mutex_unlock(&AUDIO.System.lock);
-        }
+        ma_mutex_lock(&AUDIO.System.lock);
+        int framesProcessed = (int)music.stream.buffer->framesProcessed;
+        int subBufferSize = (int)music.stream.buffer->sizeInFrames/2;
+        int framesInFirstBuffer = music.stream.buffer->isSubBufferProcessed[0]? 0 : subBufferSize;
+        int framesInSecondBuffer = music.stream.buffer->isSubBufferProcessed[1]? 0 : subBufferSize;
+        int framesInBuffers = framesInFirstBuffer + framesInSecondBuffer;
+        if (((unsigned int)framesInBuffers > music.frameCount) && !music.looping) framesInBuffers = music.frameCount;
+        int framesSentToMix = music.stream.buffer->frameCursorPos%subBufferSize;
+        int framesPlayed = (framesProcessed - framesInBuffers + framesSentToMix)%(int)music.frameCount;
+        if (framesPlayed < 0) framesPlayed += music.frameCount;
+        secondsPlayed = (float)framesPlayed/music.stream.sampleRate;
+        ma_mutex_unlock(&AUDIO.System.lock);
     }
 
     return secondsPlayed;
@@ -2288,10 +2272,8 @@ void AttachAudioStreamProcessor(AudioStream stream, AudioCallback process)
 
     rAudioProcessor *last = stream.buffer->processor;
 
-    while (last && last->next)
-    {
-        last = last->next;
-    }
+    while (last && last->next) last = last->next;
+
     if (last)
     {
         processor->prev = last;
@@ -2341,10 +2323,8 @@ void AttachAudioMixedProcessor(AudioCallback process)
 
     rAudioProcessor *last = AUDIO.mixedProcessor;
 
-    while (last && last->next)
-    {
-        last = last->next;
-    }
+    while (last && last->next) last = last->next;
+
     if (last)
     {
         processor->prev = last;
@@ -2600,9 +2580,9 @@ static void OnSendAudioDataToDevice(ma_device *pDevice, void *pFramesOut, const 
                     float tempBuffer[1024] = { 0 }; // Frames for stereo
 
                     ma_uint32 framesToReadRightNow = framesToRead;
-                    if (framesToReadRightNow > sizeof(tempBuffer)/sizeof(tempBuffer[0])/AUDIO_DEVICE_CHANNELS)
+                    if (framesToReadRightNow > (1024/AUDIO_DEVICE_CHANNELS))
                     {
-                        framesToReadRightNow = sizeof(tempBuffer)/sizeof(tempBuffer[0])/AUDIO_DEVICE_CHANNELS;
+                        framesToReadRightNow = (1024/AUDIO_DEVICE_CHANNELS);
                     }
 
                     ma_uint32 framesJustRead = ReadAudioBufferFramesInMixingFormat(audioBuffer, tempBuffer, framesToReadRightNow);
@@ -2673,7 +2653,7 @@ static void MixAudioFrames(float *framesOut, const float *framesIn, ma_uint32 fr
     const float localVolume = buffer->volume;
     const ma_uint32 channels = AUDIO.System.device.playback.channels;
 
-    if (channels == 2)  // Consider panning
+    if (channels == 2) // Consider panning
     {
         const float right = (buffer->pan + 1.0f)/2.0f; // Normalize: [-1..1] -> [0..1]
         const float left = 1.0f - right;
@@ -2793,7 +2773,7 @@ static bool IsFileExtension(const char *fileName, const char *ext)
     bool result = false;
     const char *fileExt;
 
-    if ((fileExt = strrchr(fileName, '.')) != NULL)
+    if ((fileExt = GetFileExtension(fileName)) != NULL)
     {
         if (strcmp(fileExt, ext) == 0) result = true;
     }
@@ -2804,7 +2784,9 @@ static bool IsFileExtension(const char *fileName, const char *ext)
 // Get pointer to extension for a filename string (includes the dot: .png)
 static const char *GetFileExtension(const char *fileName)
 {
-    const char *dot = strrchr(fileName, '.');
+    // Only the file name part can contain the extension, not a directory name
+    const char *name = GetFileName(fileName);
+    const char *dot = strrchr(name, '.');
 
     if (!dot || dot == fileName) return NULL;
 
@@ -2877,7 +2859,7 @@ static unsigned char *LoadFileData(const char *fileName, int *dataSize)
 
             if (size > 0)
             {
-                data = (unsigned char *)RL_MALLOC(size*sizeof(unsigned char));
+                data = (unsigned char *)RL_CALLOC(size, 1);
 
                 // NOTE: fread() returns number of read elements instead of bytes, so reading [1 byte, size elements]
                 unsigned int count = (unsigned int)fread(data, sizeof(unsigned char), size, file);

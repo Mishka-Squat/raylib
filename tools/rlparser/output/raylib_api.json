@@ -15,7 +15,7 @@
     {
       "name": "RAYLIB_VERSION_MINOR",
       "type": "INT",
-      "value": 1,
+      "value": 5,
       "description": ""
     },
     {
@@ -27,7 +27,7 @@
     {
       "name": "RAYLIB_VERSION",
       "type": "STRING",
-      "value": "6.1-dev",
+      "value": "6.5-dev",
       "description": ""
     },
     {
@@ -769,7 +769,7 @@
         {
           "type": "Vector2",
           "name": "offset",
-          "description": "Camera offset (screen space offset from window origin)"
+          "description": "Camera offset (screen space offset from window origin, unscaled by DPI, real pixel size)"
         },
         {
           "type": "Vector2",
@@ -1417,8 +1417,8 @@
       "description": "Camera type fallback, defaults to Camera3D"
     },
     {
-      "type": "Transform",
-      "name": "*ModelAnimPose",
+      "type": "Transform *",
+      "name": "ModelAnimPose",
       "description": "Anim pose, an array of Transform[]"
     }
   ],
@@ -2875,6 +2875,11 @@
           "name": "CUBEMAP_LAYOUT_CROSS_FOUR_BY_THREE",
           "value": 4,
           "description": "Layout is defined by a 4x3 cross with cubemap faces"
+        },
+        {
+          "name": "CUBEMAP_LAYOUT_PANORAMA",
+          "value": 5,
+          "description": "Layout is defined by a 2:1 equirectangular panorama image"
         }
       ]
     },
@@ -3567,6 +3572,17 @@
       "returnType": "const char *"
     },
     {
+      "name": "SetClipboardImage",
+      "description": "Set clipboard image content",
+      "returnType": "bool",
+      "params": [
+        {
+          "type": "Image",
+          "name": "image"
+        }
+      ]
+    },
+    {
       "name": "GetClipboardImage",
       "description": "Get clipboard image content",
       "returnType": "Image"
@@ -3940,10 +3956,10 @@
     {
       "name": "UnloadShader",
       "description": "Unload shader from GPU memory (VRAM)",
-      "returnType": "void",
+      "returnType": "Shader",
       "params": [
         {
-          "type": "Shader *",
+          "type": "Shader",
           "name": "shader"
         }
       ]
@@ -4197,7 +4213,7 @@
     },
     {
       "name": "SetConfigFlags",
-      "description": "Set up init configuration flags (view FLAGS)",
+      "description": "Set init configuration flags (view FLAGS)",
       "returnType": "void",
       "params": [
         {
@@ -4573,6 +4589,17 @@
       ]
     },
     {
+      "name": "IsFileHidden",
+      "description": "Check if file path (file or directory) is hidden by OS",
+      "returnType": "bool",
+      "params": [
+        {
+          "type": "const char *",
+          "name": "filePath"
+        }
+      ]
+    },
+    {
       "name": "GetFileLength",
       "description": "Get file length in bytes (NOTE: GetFileSize() conflicts with windows.h)",
       "returnType": "int",
@@ -4738,7 +4765,7 @@
     },
     {
       "name": "LoadDirectoryFilesEx",
-      "description": "Load directory filepaths with extension filtering and subdir scan; some filters available: '*.*','FILES*','DIRS*'",
+      "description": "Load directory filepaths with extension filtering and subdir scan; some filters available: `*.*`,`FILES*`,`DIRS*`",
       "returnType": "FilePathList",
       "params": [
         {
@@ -4758,7 +4785,7 @@
     {
       "name": "UnloadDirectoryFiles",
       "description": "Unload filepaths",
-      "returnType": "void",
+      "returnType": "FilePathList",
       "params": [
         {
           "type": "FilePathList",
@@ -4768,7 +4795,7 @@
     },
     {
       "name": "IsFileDropped",
-      "description": "Check if file has been dropped into window",
+      "description": "Check if a file has been dropped into window",
       "returnType": "bool"
     },
     {
@@ -4779,7 +4806,7 @@
     {
       "name": "UnloadDroppedFiles",
       "description": "Unload dropped filepaths",
-      "returnType": "void",
+      "returnType": "FilePathList",
       "params": [
         {
           "type": "FilePathList",
@@ -4963,10 +4990,10 @@
     {
       "name": "UnloadAutomationEventList",
       "description": "Unload automation events list from file",
-      "returnType": "void",
+      "returnType": "AutomationEventList",
       "params": [
         {
-          "type": "AutomationEventList *",
+          "type": "AutomationEventList",
           "name": "list"
         }
       ]
@@ -4987,26 +5014,41 @@
       ]
     },
     {
+      "name": "CurrentAutomationEventList",
+      "description": "Set automation event list to record to",
+      "returnType": "AutomationEventList"
+    },
+    {
       "name": "SetAutomationEventList",
       "description": "Set automation event list to record to",
       "returnType": "void",
       "params": [
         {
-          "type": "AutomationEventList *",
+          "type": "AutomationEventList",
           "name": "list"
         }
       ]
     },
     {
+      "name": "ResetAutomationEventBaseFrame",
+      "description": "Reset automation event internal base frame to current core frame",
+      "returnType": "void"
+    },
+    {
       "name": "SetAutomationEventBaseFrame",
-      "description": "Set automation event internal base frame to start recording",
+      "description": "Set automation event internal base frame",
       "returnType": "void",
       "params": [
         {
-          "type": "int",
+          "type": "unsigned int",
           "name": "frame"
         }
       ]
+    },
+    {
+      "name": "GetAutomationEventFrame",
+      "description": "Get current automation event frame",
+      "returnType": "unsigned int"
     },
     {
       "name": "StartAutomationEventRecording",
@@ -5016,6 +5058,22 @@
     {
       "name": "StopAutomationEventRecording",
       "description": "Stop recording automation events",
+      "returnType": "void"
+    },
+    {
+      "name": "PlayAutomationEventList",
+      "description": "Play automation event list",
+      "returnType": "void",
+      "params": [
+        {
+          "type": "AutomationEventList",
+          "name": "list"
+        }
+      ]
+    },
+    {
+      "name": "StopAutomationEventList",
+      "description": "Stop playing automation event list",
       "returnType": "void"
     },
     {
@@ -5036,7 +5094,7 @@
     },
     {
       "name": "IsKeyPressed",
-      "description": "Check if key has been pressed once",
+      "description": "Check if a key has been pressed once",
       "returnType": "bool",
       "params": [
         {
@@ -5047,7 +5105,7 @@
     },
     {
       "name": "IsKeyPressedRepeat",
-      "description": "Check if key has been pressed again",
+      "description": "Check if a key has been pressed again",
       "returnType": "bool",
       "params": [
         {
@@ -5058,7 +5116,7 @@
     },
     {
       "name": "IsKeyDown",
-      "description": "Check if key is being pressed",
+      "description": "Check if a key is being pressed",
       "returnType": "bool",
       "params": [
         {
@@ -5069,7 +5127,7 @@
     },
     {
       "name": "IsKeyReleased",
-      "description": "Check if key has been released once",
+      "description": "Check if a key has been released once",
       "returnType": "bool",
       "params": [
         {
@@ -5080,7 +5138,7 @@
     },
     {
       "name": "IsKeyUp",
-      "description": "Check if key is NOT being pressed",
+      "description": "Check if a key is NOT being pressed",
       "returnType": "bool",
       "params": [
         {
@@ -5844,6 +5902,33 @@
       ]
     },
     {
+      "name": "DrawTriangleLinesEx",
+      "description": "Draw triangle outline with line thickness, counter-clockwise vertex order",
+      "returnType": "void",
+      "params": [
+        {
+          "type": "Vector2",
+          "name": "v1"
+        },
+        {
+          "type": "Vector2",
+          "name": "v2"
+        },
+        {
+          "type": "Vector2",
+          "name": "v3"
+        },
+        {
+          "type": "float",
+          "name": "thick"
+        },
+        {
+          "type": "Color",
+          "name": "color"
+        }
+      ]
+    },
+    {
       "name": "DrawTriangleFan",
       "description": "Draw a triangle fan defined by points (first vertex is the center)",
       "returnType": "void",
@@ -6386,6 +6471,41 @@
       ]
     },
     {
+      "name": "DrawCircleSectorLinesEx",
+      "description": "Draw circle sector outline with thickness",
+      "returnType": "void",
+      "params": [
+        {
+          "type": "Vector2",
+          "name": "center"
+        },
+        {
+          "type": "float",
+          "name": "radius"
+        },
+        {
+          "type": "float",
+          "name": "startAngle"
+        },
+        {
+          "type": "float",
+          "name": "endAngle"
+        },
+        {
+          "type": "int",
+          "name": "segments"
+        },
+        {
+          "type": "float",
+          "name": "thick"
+        },
+        {
+          "type": "Color",
+          "name": "color"
+        }
+      ]
+    },
+    {
       "name": "DrawCircleLines",
       "description": "Draw circle outline",
       "returnType": "void",
@@ -6551,6 +6671,33 @@
       ]
     },
     {
+      "name": "DrawEllipseLinesEx",
+      "description": "Draw ellipse outline with line thickness",
+      "returnType": "void",
+      "params": [
+        {
+          "type": "Vector2",
+          "name": "center"
+        },
+        {
+          "type": "float",
+          "name": "radiusH"
+        },
+        {
+          "type": "float",
+          "name": "radiusV"
+        },
+        {
+          "type": "float",
+          "name": "thick"
+        },
+        {
+          "type": "Color",
+          "name": "color"
+        }
+      ]
+    },
+    {
       "name": "DrawRing",
       "description": "Draw ring",
       "returnType": "void",
@@ -6613,6 +6760,45 @@
         {
           "type": "int",
           "name": "segments"
+        },
+        {
+          "type": "Color",
+          "name": "color"
+        }
+      ]
+    },
+    {
+      "name": "DrawRingLinesEx",
+      "description": "Draw ring outline with line thickness",
+      "returnType": "void",
+      "params": [
+        {
+          "type": "Vector2",
+          "name": "center"
+        },
+        {
+          "type": "float",
+          "name": "innerRadius"
+        },
+        {
+          "type": "float",
+          "name": "outerRadius"
+        },
+        {
+          "type": "float",
+          "name": "startAngle"
+        },
+        {
+          "type": "float",
+          "name": "endAngle"
+        },
+        {
+          "type": "int",
+          "name": "segments"
+        },
+        {
+          "type": "float",
+          "name": "thick"
         },
         {
           "type": "Color",
@@ -7362,10 +7548,10 @@
     {
       "name": "UnloadImage",
       "description": "Unload image from CPU memory (RAM)",
-      "returnType": "void",
+      "returnType": "Image",
       "params": [
         {
-          "type": "Image *",
+          "type": "Image",
           "name": "image"
         }
       ]
@@ -7631,6 +7817,238 @@
         {
           "type": "const char *",
           "name": "text"
+        }
+      ]
+    },
+    {
+      "name": "StbPerlinNoise3",
+      "description": "",
+      "returnType": "float",
+      "params": [
+        {
+          "type": "float",
+          "name": "x"
+        },
+        {
+          "type": "float",
+          "name": "y"
+        },
+        {
+          "type": "float",
+          "name": "z"
+        },
+        {
+          "type": "int",
+          "name": "xWrap"
+        },
+        {
+          "type": "int",
+          "name": "yWrap"
+        },
+        {
+          "type": "int",
+          "name": "zWrap"
+        }
+      ]
+    },
+    {
+      "name": "StbPerlinNoise3Seed",
+      "description": "",
+      "returnType": "float",
+      "params": [
+        {
+          "type": "float",
+          "name": "x"
+        },
+        {
+          "type": "float",
+          "name": "y"
+        },
+        {
+          "type": "float",
+          "name": "z"
+        },
+        {
+          "type": "int",
+          "name": "xWrap"
+        },
+        {
+          "type": "int",
+          "name": "yWrap"
+        },
+        {
+          "type": "int",
+          "name": "zWrap"
+        },
+        {
+          "type": "int",
+          "name": "seed"
+        }
+      ]
+    },
+    {
+      "name": "StbPerlinRidgeNoise3",
+      "description": "",
+      "returnType": "float",
+      "params": [
+        {
+          "type": "float",
+          "name": "x"
+        },
+        {
+          "type": "float",
+          "name": "y"
+        },
+        {
+          "type": "float",
+          "name": "z"
+        },
+        {
+          "type": "float",
+          "name": "lacunarity"
+        },
+        {
+          "type": "float",
+          "name": "gain"
+        },
+        {
+          "type": "float",
+          "name": "offset"
+        },
+        {
+          "type": "int",
+          "name": "octaves"
+        }
+      ]
+    },
+    {
+      "name": "StbPerlinFbmNoise3",
+      "description": "",
+      "returnType": "float",
+      "params": [
+        {
+          "type": "float",
+          "name": "x"
+        },
+        {
+          "type": "float",
+          "name": "y"
+        },
+        {
+          "type": "float",
+          "name": "z"
+        },
+        {
+          "type": "float",
+          "name": "lacunarity"
+        },
+        {
+          "type": "float",
+          "name": "gain"
+        },
+        {
+          "type": "int",
+          "name": "octaves"
+        }
+      ]
+    },
+    {
+      "name": "StbPerlinTurbulenceNoise3",
+      "description": "",
+      "returnType": "float",
+      "params": [
+        {
+          "type": "float",
+          "name": "x"
+        },
+        {
+          "type": "float",
+          "name": "y"
+        },
+        {
+          "type": "float",
+          "name": "z"
+        },
+        {
+          "type": "float",
+          "name": "lacunarity"
+        },
+        {
+          "type": "float",
+          "name": "gain"
+        },
+        {
+          "type": "int",
+          "name": "octaves"
+        }
+      ]
+    },
+    {
+      "name": "StbPerlinNoise3WrapNonpow2",
+      "description": "",
+      "returnType": "float",
+      "params": [
+        {
+          "type": "float",
+          "name": "x"
+        },
+        {
+          "type": "float",
+          "name": "y"
+        },
+        {
+          "type": "float",
+          "name": "z"
+        },
+        {
+          "type": "int",
+          "name": "xWrap"
+        },
+        {
+          "type": "int",
+          "name": "yWrap"
+        },
+        {
+          "type": "int",
+          "name": "zWrap"
+        },
+        {
+          "type": "unsigned char",
+          "name": "seed"
+        }
+      ]
+    },
+    {
+      "name": "GenPerlinNoise2",
+      "description": "",
+      "returnType": "float",
+      "params": [
+        {
+          "type": "float",
+          "name": "x"
+        },
+        {
+          "type": "float",
+          "name": "y"
+        }
+      ]
+    },
+    {
+      "name": "GenPerlinNoise3",
+      "description": "",
+      "returnType": "float",
+      "params": [
+        {
+          "type": "float",
+          "name": "x"
+        },
+        {
+          "type": "float",
+          "name": "y"
+        },
+        {
+          "type": "float",
+          "name": "z"
         }
       ]
     },
@@ -9088,8 +9506,27 @@
       ]
     },
     {
+      "name": "LoadRenderTextureEx",
+      "description": "Load texture for rendering (framebuffer), with specific format",
+      "returnType": "RenderTexture2D",
+      "params": [
+        {
+          "type": "int",
+          "name": "width"
+        },
+        {
+          "type": "int",
+          "name": "height"
+        },
+        {
+          "type": "int",
+          "name": "format"
+        }
+      ]
+    },
+    {
       "name": "IsTextureValid",
-      "description": "Check if texture is valid (loaded in GPU)",
+      "description": "Check if a texture is valid (loaded in GPU)",
       "returnType": "bool",
       "params": [
         {
@@ -9101,17 +9538,17 @@
     {
       "name": "UnloadTexture",
       "description": "Unload texture from GPU memory (VRAM)",
-      "returnType": "void",
+      "returnType": "Texture2D",
       "params": [
         {
-          "type": "Texture2D *",
+          "type": "Texture2D",
           "name": "texture"
         }
       ]
     },
     {
       "name": "IsRenderTextureValid",
-      "description": "Check if render texture is valid (loaded in GPU)",
+      "description": "Check if a render texture is valid (loaded in GPU)",
       "returnType": "bool",
       "params": [
         {
@@ -9123,10 +9560,10 @@
     {
       "name": "UnloadRenderTexture",
       "description": "Unload render texture from GPU memory (VRAM)",
-      "returnType": "void",
+      "returnType": "RenderTexture2D",
       "params": [
         {
-          "type": "RenderTexture2D *",
+          "type": "RenderTexture2D",
           "name": "target"
         }
       ]
@@ -9250,7 +9687,7 @@
     },
     {
       "name": "DrawTextureEx",
-      "description": "Draw a Texture2D with rotation and scale",
+      "description": "Draw a Texture2D with extended parameters",
       "returnType": "void",
       "params": [
         {
@@ -9286,7 +9723,7 @@
         },
         {
           "type": "Rectangle",
-          "name": "rec"
+          "name": "source"
         },
         {
           "type": "Vector2",
@@ -9300,7 +9737,7 @@
     },
     {
       "name": "DrawTexturePro",
-      "description": "Draw a part of a texture defined by a source rectangle to destination rectangle, with scaling and rotation",
+      "description": "Draw a part of a texture defined by a rectangle with 'pro' parameters",
       "returnType": "void",
       "params": [
         {
@@ -9309,11 +9746,11 @@
         },
         {
           "type": "Rectangle",
-          "name": "srcrec"
+          "name": "source"
         },
         {
           "type": "Rectangle",
-          "name": "dstrec"
+          "name": "dest"
         },
         {
           "type": "Vector2",
@@ -9379,7 +9816,7 @@
         },
         {
           "type": "Rectangle",
-          "name": "dstrec"
+          "name": "dest"
         },
         {
           "type": "Vector2",
@@ -9819,7 +10256,7 @@
     {
       "name": "UnloadFontData",
       "description": "Unload font chars info data (RAM)",
-      "returnType": "void",
+      "returnType": "GlyphInfo*",
       "params": [
         {
           "type": "GlyphInfo *",
@@ -9834,10 +10271,10 @@
     {
       "name": "UnloadFont",
       "description": "Unload font from GPU memory (VRAM)",
-      "returnType": "void",
+      "returnType": "Font",
       "params": [
         {
-          "type": "Font *",
+          "type": "Font",
           "name": "font"
         }
       ]
@@ -11242,7 +11679,7 @@
     },
     {
       "name": "IsModelValid",
-      "description": "Check if model is valid (loaded in GPU, VAO/VBOs)",
+      "description": "Check if a model is valid (loaded in GPU, VAO/VBOs)",
       "returnType": "bool",
       "params": [
         {
@@ -11254,10 +11691,10 @@
     {
       "name": "UnloadModel",
       "description": "Unload model (including meshes) from memory (RAM and/or VRAM)",
-      "returnType": "void",
+      "returnType": "Model",
       "params": [
         {
-          "type": "Model *",
+          "type": "Model",
           "name": "model"
         }
       ]
@@ -11542,10 +11979,10 @@
     {
       "name": "UnloadMesh",
       "description": "Unload mesh data from CPU and GPU",
-      "returnType": "void",
+      "returnType": "Mesh",
       "params": [
         {
-          "type": "Mesh *",
+          "type": "Mesh",
           "name": "mesh"
         }
       ]
@@ -11875,7 +12312,7 @@
     },
     {
       "name": "IsMaterialValid",
-      "description": "Check if material is valid (shader assigned, map textures loaded in GPU)",
+      "description": "Check if a material is valid (shader assigned, map textures loaded in GPU)",
       "returnType": "bool",
       "params": [
         {
@@ -11887,10 +12324,10 @@
     {
       "name": "UnloadMaterial",
       "description": "Unload material from GPU memory (VRAM)",
-      "returnType": "void",
+      "returnType": "Material",
       "params": [
         {
-          "type": "Material *",
+          "type": "Material",
           "name": "material"
         }
       ]
@@ -12001,7 +12438,7 @@
     {
       "name": "UnloadModelAnimations",
       "description": "Unload animation array data",
-      "returnType": "void",
+      "returnType": "ModelAnimation*",
       "params": [
         {
           "type": "ModelAnimation *",
@@ -12326,10 +12763,10 @@
     {
       "name": "UnloadWave",
       "description": "Unload wave data",
-      "returnType": "void",
+      "returnType": "Wave",
       "params": [
         {
-          "type": "Wave *",
+          "type": "Wave",
           "name": "wave"
         }
       ]
@@ -12337,10 +12774,10 @@
     {
       "name": "UnloadSound",
       "description": "Unload sound",
-      "returnType": "void",
+      "returnType": "Sound",
       "params": [
         {
-          "type": "Sound *",
+          "type": "Sound",
           "name": "sound"
         }
       ]
@@ -12348,10 +12785,10 @@
     {
       "name": "UnloadSoundAlias",
       "description": "Unload sound alias (does not deallocate sample data)",
-      "returnType": "void",
+      "returnType": "Sound",
       "params": [
         {
-          "type": "Sound *",
+          "type": "Sound",
           "name": "alias"
         }
       ]
@@ -12593,7 +13030,7 @@
     },
     {
       "name": "IsMusicValid",
-      "description": "Check if music stream is valid (context and buffers initialized)",
+      "description": "Check if a music stream is valid (context and buffers initialized)",
       "returnType": "bool",
       "params": [
         {
@@ -12605,10 +13042,10 @@
     {
       "name": "UnloadMusicStream",
       "description": "Unload music stream",
-      "returnType": "void",
+      "returnType": "Music",
       "params": [
         {
-          "type": "Music *",
+          "type": "Music",
           "name": "music"
         }
       ]
@@ -12794,10 +13231,10 @@
     {
       "name": "UnloadAudioStream",
       "description": "Unload audio stream and free memory",
-      "returnType": "void",
+      "returnType": "AudioStream",
       "params": [
         {
-          "type": "AudioStream *",
+          "type": "AudioStream",
           "name": "stream"
         }
       ]
