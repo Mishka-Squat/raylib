@@ -795,6 +795,12 @@ Vector2 GetWindowScaleDPI(void)
     return scale;
 }
 
+// Get display scale DPI factor
+Vector2 GetDisplayScaleDPI(void)
+{
+    return GetWindowScaleDPI();
+}
+
 // Set clipboard text content
 void SetClipboardText(const char *text)
 {
@@ -1039,7 +1045,7 @@ int SetGamepadMappings(const char *mappings)
 // Set gamepad vibration
 void SetGamepadVibration(int gamepad, float leftMotor, float rightMotor, float duration)
 {
-    if ((gamepad < MAX_GAMEPADS) && CORE.Input.Gamepad.ready[gamepad] && (duration > 0.0f))
+    if ((gamepad < MAX_GAMEPADS) && INPUT_IS_PRESSED(CORE.Input.Gamepad.ready[gamepad]) && (duration > 0.0f))
     {
         if (leftMotor < 0.0f) leftMotor = 0.0f;
         if (leftMotor > 1.0f) leftMotor = 1.0f;
@@ -1186,10 +1192,10 @@ void PollInputEvents(void)
                 {
                     if (gamepadState.digitalButton[j] == 1)
                     {
-                        CORE.Input.Gamepad.currentButtonState[i][button] = 1;
+                        INPUT_PRESS_KEY(CORE.Input.Gamepad.currentButtonState[i][button]);
                         CORE.Input.Gamepad.lastButtonPressed = button;
                     }
-                    else CORE.Input.Gamepad.currentButtonState[i][button] = 0;
+                    else INPUT_RELEASE_KEY(CORE.Input.Gamepad.currentButtonState[i][button]);
                 }
 
                 //TRACELOG(LOG_DEBUG, "INPUT: Gamepad %d, button %d: Digital: %d, Analog: %g", gamepadState.index, j, gamepadState.digitalButton[j], gamepadState.analogButton[j]);
@@ -1636,8 +1642,8 @@ static void KeyCallback(GLFWwindow *window, int key, int scancode, int action, i
 
     // WARNING: GLFW could return GLFW_REPEAT, it needs to be considered as 1
     // to work properly with our implementation (IsKeyDown/IsKeyUp checks)
-    if (action == GLFW_RELEASE) CORE.Input.Keyboard.currentKeyState[key] = 0;
-    else if (action == GLFW_PRESS) CORE.Input.Keyboard.currentKeyState[key] = 1;
+    if (action == GLFW_RELEASE) INPUT_RELEASE_KEY(CORE.Input.Keyboard.currentKeyState[key]);
+    else if (action == GLFW_PRESS) INPUT_PRESS_KEY(CORE.Input.Keyboard.currentKeyState[key]);
     else if (action == GLFW_REPEAT) CORE.Input.Keyboard.keyRepeatInFrame[key] = 1;
 
     // Check if there is space available in the key queue
@@ -1676,8 +1682,16 @@ static void MouseButtonCallback(GLFWwindow *window, int button, int action, int 
 {
     // WARNING: GLFW could only return GLFW_PRESS (1) or GLFW_RELEASE (0) for now,
     // but future releases may add more actions (i.e. GLFW_REPEAT)
-    CORE.Input.Mouse.currentButtonState[button] = action;
-    CORE.Input.Touch.currentTouchState[button] = action;
+    if (action == GLFW_PRESS)
+    {
+        INPUT_PRESS_KEY(CORE.Input.Mouse.currentButtonState[button]);
+        INPUT_PRESS_KEY(CORE.Input.Touch.currentTouchState[button]); // ACTION: DOWN
+    }
+    else if (action == GLFW_RELEASE)
+    {
+        INPUT_RELEASE_KEY(CORE.Input.Mouse.currentButtonState[button]);
+        INPUT_RELEASE_KEY(CORE.Input.Touch.currentTouchState[button]); // ACTION: UP
+    }
 }
 
 // GLFW3: Called on mouse move
@@ -1690,9 +1704,9 @@ static void MouseMoveCallback(GLFWwindow *window, double x, double y)
         CORE.Input.Mouse.currentPosition.y = (float)y;
         CORE.Input.Touch.currentPosition[0] = CORE.Input.Mouse.currentPosition;
         // NOTE: Movement is only registered while touch point is down, so it never overrides a release
-        if ((CORE.Input.Touch.currentTouchState[0] != 0) &&
+        if (INPUT_IS_PRESSED(CORE.Input.Touch.currentTouchState[0]) &&
             (Vector2Distance(CORE.Input.Touch.currentPosition[0], CORE.Input.Touch.previousPosition[0]) > 3.0f))
-            CORE.Input.Touch.currentTouchState[0] = 2; // ACTION: MOVE
+            INPUT_SET_MOVED(CORE.Input.Touch.currentTouchState[0]); // ACTION: MOVE
     }
 }
 
@@ -1771,10 +1785,10 @@ static EM_BOOL EmscriptenGamepadCallback(int eventType, const EmscriptenGamepadE
 
     if (gamepadEvent->connected && (gamepadEvent->index < MAX_GAMEPADS))
     {
-        CORE.Input.Gamepad.ready[gamepadEvent->index] = true;
+        INPUT_PRESS_KEY(CORE.Input.Gamepad.ready[gamepadEvent->index]);
         snprintf(CORE.Input.Gamepad.name[gamepadEvent->index], MAX_GAMEPAD_NAME_LENGTH, "%s", gamepadEvent->id);
     }
-    else CORE.Input.Gamepad.ready[gamepadEvent->index] = false;
+    else INPUT_RELEASE_KEY(CORE.Input.Gamepad.ready[gamepadEvent->index]);
 
     return 1; // The event was consumed by the callback handler
 }
@@ -1804,11 +1818,11 @@ static EM_BOOL EmscriptenTouchCallback(int eventType, const EmscriptenTouchEvent
         CORE.Input.Touch.currentPosition[i].x *= ((float)GetScreenWidth()/(float)canvasWidth);
         CORE.Input.Touch.currentPosition[i].y *= ((float)GetScreenHeight()/(float)canvasHeight);
 
-        if (eventType == EMSCRIPTEN_EVENT_TOUCHSTART) CORE.Input.Touch.currentTouchState[i] = 1;
-        else if (eventType == EMSCRIPTEN_EVENT_TOUCHEND) CORE.Input.Touch.currentTouchState[i] = 0;
-        else if ((eventType == EMSCRIPTEN_EVENT_TOUCHMOVE) && (CORE.Input.Touch.currentTouchState[i] != 0) &&
+        if (eventType == EMSCRIPTEN_EVENT_TOUCHSTART) INPUT_PRESS_KEY(CORE.Input.Touch.currentTouchState[i]);
+        else if (eventType == EMSCRIPTEN_EVENT_TOUCHEND) INPUT_RELEASE_KEY(CORE.Input.Touch.currentTouchState[i]);
+        else if ((eventType == EMSCRIPTEN_EVENT_TOUCHMOVE) && INPUT_IS_PRESSED(CORE.Input.Touch.currentTouchState[i]) &&
             (Vector2Distance(CORE.Input.Touch.currentPosition[i], CORE.Input.Touch.previousPosition[i]) > 3.0f))
-            CORE.Input.Touch.currentTouchState[i] = 2; // ACTION: MOVE
+            INPUT_SET_MOVED(CORE.Input.Touch.currentTouchState[i]); // ACTION: MOVE
     }
 
     // Update mouse position when single touch detected
