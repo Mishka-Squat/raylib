@@ -884,7 +884,17 @@ RLAPI void rlLoadDrawQuad(void);     // Load and draw a quad
     #include "external/glad.h"          // GLAD extensions loading library, includes OpenGL headers
 #endif
 
-#if defined(GRAPHICS_API_OPENGL_ES3)
+#if defined(PLATFORM_IOS)
+    // NOTE: ANGLE frameworks for iOS, their headers include each other with the name of the framework
+    #if !defined(GRAPHICS_API_OPENGL_ES3)
+        #error "PLATFORM_IOS requires GRAPHICS_API_OPENGL_ES3"
+    #endif
+    #ifndef GL_GLEXT_PROTOTYPES
+        #define GL_GLEXT_PROTOTYPES
+    #endif
+    #include <libGLESv2/GLES3/gl3.h>    // OpenGL ES 3.0 library
+    #include <libGLESv2/GLES2/gl2ext.h> // OpenGL ES 2.0 extensions library
+#elif defined(GRAPHICS_API_OPENGL_ES3)
     #include <GLES3/gl3.h>              // OpenGL ES 3.0 library
     #define GL_GLEXT_PROTOTYPES
     #include <GLES2/gl2ext.h>           // OpenGL ES 2.0 extensions library
